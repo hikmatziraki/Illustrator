@@ -1,1 +1,140 @@
-# Illustrator
+# Vector Studio
+
+Convert raster images (PNG · JPG · WEBP, up to 20 MB) into clean, true vector
+files — **SVG** and **EPS compatible with Illustrator 10** — entirely in the
+browser. No uploads for guests: tracing runs in a Web Worker, nothing leaves
+the tab unless you explicitly click **Save** (which requires a free email
+sign-in and Supabase).
+
+- **Engine:** [VTracer](https://github.com/visioncortex/vtracer) compiled to
+  WebAssembly (`@visioncortex/vtracer` 1.1.0, MIT OR Apache-2.0), running in a
+  dedicated Web Worker so the UI never freezes.
+- **Sharp at any zoom:** the preview is real SVG; zoom/pan/pinch change only
+  the `viewBox` — 5 % to 6400 % with no bitmap scaling, no CSS transforms.
+- **Presets:** Black & White / Silhouette, Logo / flat art, Illustration, Photo.
+- **Controls:** color count, threshold, path detail, corner smoothness,
+  speckle removal, background removal; preview re-traces automatically.
+- **Preprocessing:** small images are upscaled, oversized ones capped, photo
+  noise reduced edge-safely, and background removal flood-fills the corner
+  color to transparency.
+- **Output:** smooth Bézier curves, grouped by color, closed paths, seamless
+  stacking (no hairline gaps), no embedded rasters, no strokes/fonts.
+- **EPS:** PostScript Level 2 (`%!PS-Adobe-3.0 EPSF-3.0`), flat RGB fills via
+  `setrgbcolor`, correct `%%BoundingBox`, no transparency/gradients/strokes.
+- **Artboard:** native size, 4K (4096 px long side) or 8K (8192), batch ZIP.
+- **UI:** Illustrator-like dark studio (light-theme option), top menus, tool
+  strip, Image Trace / Color Layers / Export panels, status bar with zoom,
+  path and anchor counts. Outline view shows paths + anchor points.
+  Shortcuts: `Ctrl+O`, `Ctrl+E`, `Ctrl +/-/0`, `Space`+drag, `V/H/Z/B/F`.
+- **Languages:** English and Dari (فارسی) with full RTL layout.
+- **Mobile:** works from 360 px — toolbar moves to the bottom, panels become
+  a bottom sheet, pinch-to-zoom, 44 px touch targets, no horizontal scroll.
+
+## Quick start
+
+```bash
+npm install
+npm run dev        # http://localhost:3000
+```
+
+Guest mode needs **no configuration at all** — convert and download works
+immediately. Supabase (sign-in + saved projects/history) is optional; see
+below.
+
+## Architecture
+
+| Piece | Where |
+|---|---|
+| Tracing worker (VTracer WASM + preprocessing) | `src/worker/trace.worker.ts` |
+| Vendored WASM (browser build) | `public/vtracer_wasm_bg.wasm`, `src/lib/vtracer/vtracer_wasm.mjs` |
+| SVG parse/group/count, path normalization | `src/lib/svg.ts` |
+| EPS (PS Level 2) writer | `src/lib/eps.ts` |
+| Presets & slider → VTracer option mapping | `src/lib/presets.ts` |
+| Studio UI | `app/page.tsx`, `src/components/{chrome,panels,Artboard}.tsx` |
+| Supabase client (anon key only) | `src/lib/supabase.ts` |
+| DB + storage RLS migration | `supabase/migrations/20270101000000_projects.sql` |
+
+### Why the WASM is vendored
+
+The official npm package ships a wasm-pack **Node.js** target whose loader
+reads the `.wasm` file with `fs.readFileSync(__dirname + …)`, which cannot run
+in a browser worker. `scripts/fetch-vtracer.mjs` downloads the same upstream
+tarball and patches *only* that loader tail to accept bytes fetched from
+`/vtracer_wasm_bg.wasm`; the tracing code is untouched upstream code.
+Re-vendor any time with:
+
+```bash
+npm run vendor:vtracer        # optional: pass a version, e.g. `node scripts/fetch-vtracer.mjs 1.1.0`
+```
+
+## Supabase setup (optional, for accounts/saving)
+
+1. Create a project at [supabase.com](https://supabase.com).
+2. Apply the migration: link the CLI (`supabase link --project-ref <ref>`),
+   run `supabase db push`, **or** paste
+   `supabase/migrations/20270101000000_projects.sql` into the SQL editor.
+   This creates the `projects` table with Row Level Security (each user sees
+   only their own rows) and the private `project-files` bucket whose storage
+   policies scope every object to a `<user_id>/…` folder.
+3. Copy `.env.example` to `.env.local` and set
+   `NEXT_PUBLIC_SUPABASE_URL` + `NEXT_PUBLIC_SUPABASE_ANON_KEY`
+   (Project Settings → API). **Never** expose the `service_role` key in the
+   client or this repo — it is not used anywhere here.
+4. In Authentication settings, enable Email sign-in and add your site URL to
+   the redirect allow-list.
+
+Files are uploaded **only** when the user clicks Save: the original image,
+`artwork.svg` and `artwork.eps` go to `project-files/<user_id>/<project_id>/`,
+and one row is inserted into `projects`.
+
+## Deploy (Vercel)
+
+Push to GitHub, import the repo in Vercel (framework: Next.js), and add the
+two `NEXT_PUBLIC_SUPABASE_*` env vars if you configured Supabase. Without
+them the deployment simply runs in guest mode.
+
+## Tests
+
+```bash
+npm run test:engine            # VTracer WASM + SVG/EPS exporters, 4 synthetic cases
+python3 scripts/render-eps.py  # EPS-vs-SVG geometry compare (pure-Python PS-subset renderer)
+```
+
+Verified during development (2027-01-01), full details in git history:
+
+- ✅ Engine test: silhouette (with hole), flat logo, illustration, photo —
+  paths traced, no raster embedded, EPS header/BoundingBox correct, no
+  transparency/stroke/font operators, transparent background yields no
+  background shape.
+- ✅ EPS rendered with **real Ghostscript 10.8.1** (WASM build, test-only):
+  all four EPS files render matching the SVG (mean abs. diff ≤ 0.43).
+- ✅ Production build (`next build`) passes TypeScript + bundling, worker
+  and WASM assets included.
+- ⚠️ Not tested: Adobe Illustrator 10 itself (not available here — the EPS
+  uses only a conservative Level-2 operator subset), the Supabase migration
+  against a live project (needs the project connected from the Arena
+  conversation), and cross-user file isolation on a live backend (RLS SQL
+  is written and reviewed, but was not applied to a running Supabase).
+
+## Dependencies & licenses
+
+Checked 2027-01-01 against the npm registry:
+
+| Package | Version | License |
+|---|---|---|
+| next | 16.5.3 | MIT |
+| react / react-dom | 19.3.1 | MIT |
+| @supabase/supabase-js | 2.121.0 | MIT |
+| jszip | 3.10.2 | MIT OR GPL-3.0-or-later (used under MIT) |
+| @visioncortex/vtracer (vendored WASM) | 1.1.0 | MIT OR Apache-2.0 |
+| tailwindcss / @tailwindcss/postcss | 4.3.5 | MIT |
+| typescript (dev) | 5.9.x | Apache-2.0 |
+| tsx (dev, tests/scripts) | 4.23.18 | MIT |
+
+Vector Studio's own code is MIT (see `LICENSE`). Ghostscript was used only
+as an external test renderer and is **not** bundled or linked into the app.
+
+## Original branding
+
+All icons and the logo mark are original drawings made for this project —
+no Adobe assets, logos or iconography are reproduced.

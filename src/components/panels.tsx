@@ -1,0 +1,174 @@
+import type { Dict } from "../lib/i18n";
+import type { ColorLayer, TraceSettings } from "../lib/types";
+import { PRESET_LABELS, PRESET_ORDER } from "../lib/presets";
+import { IconEye, IconEyeOff, IconDownload, IconArchive, IconSave, IconX, IconUpload } from "./icons";
+
+function Slider({ label, value, min, max, step = 1, onChange, disabled, fmt }: {
+  label: string; value: number; min: number; max: number; step?: number;
+  onChange: (v: number) => void; disabled?: boolean; fmt?: (v: number) => string;
+}) {
+  return (
+    <div className={disabled ? "opacity-45" : ""}>
+      <div className="flex justify-between text-xs mb-0.5">
+        <span className="vs-dim">{label}</span>
+        <span className="font-medium tabular-nums">{fmt ? fmt(value) : value}</span>
+      </div>
+      <input type="range" className="vs-range" min={min} max={max} step={step} value={value}
+        disabled={disabled} onChange={(e) => onChange(Number(e.target.value))} />
+    </div>
+  );
+}
+
+function Toggle({ label, on, onChange }: { label: string; on: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <div className="flex items-center justify-between py-1.5">
+      <span className="text-sm">{label}</span>
+      <button data-on={on} role="switch" aria-checked={on}
+        style={{ minWidth: 44, minHeight: 32, background: "transparent", display: "grid", placeItems: "center", border: 0, cursor: "pointer" }}
+        onClick={() => onChange(!on)}>
+        <span className="vs-toggle" data-on={on} style={{ display: "block" }} />
+      </button>
+    </div>
+  );
+}
+
+export function TracePanel({ t, lang, settings, patch, hasImage }: {
+  t: Dict; lang: "en" | "fa"; settings: TraceSettings;
+  patch: (p: Partial<TraceSettings>) => void; hasImage: boolean;
+}) {
+  const bw = settings.preset === "silhouette";
+  return (
+    <div className="p-4 space-y-4">
+      <div>
+        <div className="text-xs vs-dim mb-2">{t.preset}</div>
+        <div className="grid grid-cols-2 gap-2">
+          {PRESET_ORDER.map((id) => (
+            <button key={id}
+              className={`vs-touch min-h-11 rounded-lg border px-2 py-2 text-[13px] leading-snug text-start ${settings.preset === id ? "vs-accent-soft border-[var(--accent)]" : "vs-panel2 vs-line"}`}
+              onClick={() => patch({ preset: id })}
+              aria-pressed={settings.preset === id}>
+              {PRESET_LABELS[id][lang]}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <Slider label={t.colors} value={settings.colors} min={2} max={32}
+        disabled={bw || !hasImage} onChange={(v) => patch({ colors: v })} />
+      <Slider label={t.threshold} value={settings.threshold} min={0} max={255}
+        disabled={!bw || !hasImage} onChange={(v) => patch({ threshold: v })} />
+      <Slider label={t.pathDetail} value={settings.detail} min={0} max={100}
+        disabled={!hasImage} onChange={(v) => patch({ detail: v })}
+        fmt={(v) => `${v}%`} />
+      <Slider label={t.cornerSmoothness} value={settings.smoothness} min={0} max={100}
+        disabled={!hasImage} onChange={(v) => patch({ smoothness: v })}
+        fmt={(v) => `${v}%`} />
+      <Slider label={t.speckle} value={settings.speckle} min={0} max={50}
+        disabled={!hasImage} onChange={(v) => patch({ speckle: v })}
+        fmt={(v) => (v === 0 ? "0" : `${v} px²`)} />
+
+      <Toggle label={t.removeBg} on={settings.removeBackground}
+        onChange={(v) => patch({ removeBackground: v })} />
+
+      <div>
+        <div className="text-xs vs-dim mb-2">{t.artboard}</div>
+        <div className="grid grid-cols-3 gap-1 vs-panel2 border vs-line rounded-lg p-1">
+          {(["native", "4k", "8k"] as const).map((s) => (
+            <button key={s}
+              className={`vs-touch min-h-10 rounded-md text-sm ${settings.artboard === s ? "vs-accent" : "hover:bg-[var(--panel)]"}`}
+              onClick={() => patch({ artboard: s })} aria-pressed={settings.artboard === s}>
+              {s === "native" ? t.native : s === "4k" ? "4K · 4096" : "8K · 8192"}
+            </button>
+          ))}
+        </div>
+      </div>
+      <p className="text-xs vs-dim">{t.retraceHint}</p>
+    </div>
+  );
+}
+
+export function LayersPanel({ t, layers, onToggle }: {
+  t: Dict; layers?: ColorLayer[]; onToggle: (idx: number) => void;
+}) {
+  if (!layers || layers.length === 0)
+    return <div className="p-4 text-sm vs-dim">{t.noResult}</div>;
+  return (
+    <div className="p-3">
+      <ul className="space-y-1">
+        {layers.map((l, i) => (
+          <li key={i} className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-[var(--panel-2)] min-h-[44px]">
+            <span className="w-6 h-6 rounded-md border vs-line flex-none" style={{ background: l.color }} />
+            <span className="text-sm font-mono tabular-nums">{l.color}</span>
+            <span className="text-xs vs-dim ms-auto">{l.paths.length} {t.paths}</span>
+            <button className="vs-touch w-10 h-10 grid place-items-center rounded-md hover:bg-[var(--panel)] flex-none"
+              onClick={() => onToggle(i)} aria-pressed={l.visible}
+              aria-label={l.visible ? "hide" : "show"}>
+              {l.visible ? <IconEye size={18} /> : <span className="vs-dim"><IconEyeOff size={18} /></span>}
+            </button>
+          </li>
+        ))}
+      </ul>
+      <p className="text-xs vs-dim px-2 pt-2">{t.layersHint}</p>
+    </div>
+  );
+}
+
+export function ExportPanel({ t, canExport, onSvg, onEps, onZip, onSave, saveLabel, busy }: {
+  t: Dict; canExport: boolean; onSvg: () => void; onEps: () => void; onZip: () => void;
+  onSave: () => void; saveLabel: string; busy: boolean;
+}) {
+  const btn = "vs-touch w-full min-h-11 rounded-lg font-medium text-sm flex items-center justify-center gap-2 disabled:opacity-40 disabled:pointer-events-none";
+  return (
+    <div className="p-4 space-y-2.5">
+      <button className={`${btn} vs-accent`} disabled={!canExport || busy} onClick={onSvg}>
+        <IconDownload size={17} />{t.downloadSvg}
+      </button>
+      <button className={`${btn} border vs-line vs-panel2`} disabled={!canExport || busy} onClick={onEps}>
+        <IconDownload size={17} />{t.downloadEps}
+      </button>
+      <button className={`${btn} border vs-line vs-panel2`} disabled={!canExport || busy} onClick={onZip}>
+        <IconArchive size={17} />{t.downloadZip}
+      </button>
+      <div className="border-t vs-line my-2" />
+      <button className={`${btn} border vs-line vs-panel2`} disabled={!canExport || busy} onClick={onSave}>
+        <IconSave size={17} />{saveLabel}
+      </button>
+      <p className="text-xs vs-dim pt-1">{t.epsNote}</p>
+      <p className="text-xs vs-dim">{t.saveNote}</p>
+      {!canExport && <p className="text-xs vs-dim">{t.noResult}</p>}
+    </div>
+  );
+}
+
+export interface QueueEntry {
+  id: string; name: string; objectUrl: string;
+  status: "idle" | "tracing" | "done" | "error"; thumbActive: boolean;
+}
+export function QueueBar({ t, items, activeId, onSelect, onRemove, onAdd }: {
+  t: Dict; items: QueueEntry[]; activeId?: string;
+  onSelect: (id: string) => void; onRemove: (id: string) => void; onAdd: () => void;
+}) {
+  if (items.length === 0) return null;
+  return (
+    <div className="vs-panel border-t vs-line flex items-center gap-2 px-2 py-1.5 flex-none">
+      <span className="text-xs vs-dim px-1 flex-none">{t.queue} ({items.length})</span>
+      <div className="flex gap-2 overflow-x-auto vs-scroll flex-1 py-0.5">
+        {items.map((it) => (
+          <div key={it.id}
+            className={`relative flex-none rounded-lg overflow-hidden border-2 ${it.thumbActive ? "border-[var(--accent)]" : "border-transparent"}`}>
+            <button className="block w-14 h-11 sm:w-16 sm:h-12 vs-checker" onClick={() => onSelect(it.id)} aria-label={it.name}>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={it.objectUrl} alt="" className="w-full h-full object-cover" />
+            </button>
+            {it.status === "tracing" && <span className="absolute inset-0 bg-black/35 vs-busy" />}
+            {it.status === "error" && <span className="absolute inset-0 bg-black/45 grid place-items-center text-xs text-white">!</span>}
+            <button className="absolute top-0.5 end-0.5 w-5 h-5 grid place-items-center rounded-full bg-black/60 text-white"
+              onClick={() => onRemove(it.id)} aria-label={t.delete}><IconX size={11} /></button>
+          </div>
+        ))}
+      </div>
+      <button className="vs-touch w-11 h-11 grid place-items-center rounded-lg border vs-line vs-panel2 flex-none"
+        onClick={onAdd} aria-label={t.openShort}><IconUpload size={18} /></button>
+    </div>
+  );
+}

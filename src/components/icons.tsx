@@ -1,0 +1,85 @@
+import type { ReactNode } from "react";
+
+/** Original stroke icons drawn for Vector Studio (no Adobe marks/assets). */
+function Svg({ children, size = 20 }: { children: ReactNode; size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {children}
+    </svg>
+  );
+}
+
+export const LogoMark = ({ size = 26 }: { size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <path d="M4 20C4 12 8 4 20 4c0 8-4 14-12 16" stroke="var(--accent)" strokeWidth="2.2" strokeLinecap="round" />
+    <circle cx="4" cy="20" r="2.1" fill="var(--accent)" />
+    <circle cx="20" cy="4" r="2.1" fill="var(--text)" />
+    <path d="M4 20C8 14 14 8 20 4" stroke="var(--text-dim)" strokeWidth="1.4" strokeDasharray="2.5 2.5" />
+  </svg>
+);
+
+export const IconSelect = ({ size }: { size?: number }) => (
+  <Svg size={size}><path d="M5 3l14 7-6.5 1.5L9 18 5 3z" fill="currentColor" stroke="none" /></Svg>
+);
+export const IconHand = ({ size }: { size?: number }) => (
+  <Svg size={size}>
+    <path d="M8 12V5.5a1.5 1.5 0 013 0V11m0-6.5v-1a1.5 1.5 0 013 0V11m0-6a1.5 1.5 0 013 0v7m0-4a1.5 1.5 0 013 0v5c0 4-3 7-7.5 7S7 17 5.2 14.3L4 12.4c-.6-1 .8-2.1 1.8-1.4L8 12.5" />
+  </Svg>
+);
+export const IconZoom = ({ size }: { size?: number }) => (
+  <Svg size={size}><circle cx="10.5" cy="10.5" r="6.5" /><path d="M15.5 15.5L21 21M10.5 8v5M8 10.5h5" /></Svg>
+);
+export const IconCompare = ({ size }: { size?: number }) => (
+  <Svg size={size}><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M12 4v16" strokeDasharray="2 2" /><path d="M8.5 10l-2 2 2 2M15.5 10l2 2-2 2" /></Svg>
+);
+export const IconOutline = ({ size }: { size?: number }) => (
+  <Svg size={size}>
+    <path d="M4 19C4 10 9 5 20 5c0 7-4 12-11 13" strokeDasharray="3 2" />
+    <circle cx="4" cy="19" r="1.8" fill="currentColor" stroke="none" />
+    <circle cx="20" cy="5" r="1.8" fill="currentColor" stroke="none" />
+    <circle cx="12.5" cy="11" r="1.8" fill="currentColor" stroke="none" />
+  </Svg>
+);
+export const IconEye = ({ size }: { size?: number }) => (
+  <Svg size={size}><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" /><circle cx="12" cy="12" r="3" /></Svg>
+);
+export const IconEyeOff = ({ size }: { size?: number }) => (
+  <Svg size={size}><path d="M3 3l18 18M10.6 6c.4-.1.9-.1 1.4-.1 6 0 9.5 6.1 9.5 6.1a17 17 0 01-2.7 3.2M6.3 8A16.6 16.6 0 002.5 12S6 18.5 12 18.5c1.2 0 2.3-.3 3.3-.7" /></Svg>
+);
+export const IconDownload = ({ size }: { size?: number }) => (
+  <Svg size={size}><path d="M12 3v11m0 0l-4-4m4 4l4-4M4 19h16" /></Svg>
+);
+export const IconOpen = ({ size }: { size?: number }) => (
+  <Svg size={size}><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V7z" /></Svg>
+);
+export const IconSave = ({ size }: { size?: number }) => (
+  <Svg size={size}><path d="M5 3h12l4 4v13a1 1 0 01-1 1H5a1 1 0 01-1-1V4a1 1 0 011-1z" /><path d="M8 3v5h8V3M8 21v-7h8v7" /></Svg>
+);
+export const IconUser = ({ size }: { size?: number }) => (
+  <Svg size={size}><circle cx="12" cy="8" r="3.6" /><path d="M4.5 20c1.4-3.4 4.2-5 7.5-5s6.1 1.6 7.5 5" /></Svg>
+);
+export const IconSun = ({ size }: { size?: number }) => (
+  <Svg size={size}><circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4l1.4 1.4m0-14.2l-1.4 1.4M6.3 17.7l-1.4 1.4" /></Svg>
+);
+export const IconMoon = ({ size }: { size?: number }) => (
+  <Svg size={size}><path d="M20 14.5A8.5 8.5 0 119.5 4a7 7 0 0010.5 10.5z" /></Svg>
+);
+export const IconX = ({ size }: { size?: number }) => (
+  <Svg size={size}><path d="M5 5l14 14M19 5L5 19" /></Svg>
+);
+export const IconFit = ({ size }: { size?: number }) => (
+  <Svg size={size}><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></Svg>
+);
+export const IconTrash = ({ size }: { size?: number }) => (
+  <Svg size={size}><path d="M4 7h16M9 7V4h6v3m-8 0l1 13h8l1-13M10 11v6m4-6v6" /></Svg>
+);
+export const IconArchive = ({ size }: { size?: number }) => (
+  <Svg size={size}><rect x="3" y="4" width="18" height="5" rx="1" /><path d="M5 9v10a1 1 0 001 1h12a1 1 0 001-1V9M10 13h4" /></Svg>
+);
+export const IconPanels = ({ size }: { size?: number }) => (
+  <Svg size={size}><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M15 4v16" /><path d="M18 8h.01M18 12h.01" /></Svg>
+);
+export const IconUpload = ({ size }: { size?: number }) => (
+  <Svg size={size}><path d="M12 16V4m0 0L8 8m4-4l4 4M4 20h16" /></Svg>
+);
