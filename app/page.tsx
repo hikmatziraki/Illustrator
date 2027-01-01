@@ -489,7 +489,7 @@ export default function StudioPage() {
         </aside>
 
         {/* mobile panels FAB */}
-        <button className="md:hidden fixed bottom-24 end-3 z-30 vs-touch w-12 h-12 rounded-full vs-accent shadow-xl grid place-items-center"
+        <button className="md:hidden fixed bottom-40 end-3 z-30 vs-touch w-12 h-12 rounded-full vs-accent shadow-xl grid place-items-center"
           onClick={() => setMobilePanels((v) => !v)} aria-label={t.imageTrace}>
           <IconPanels size={22} />
         </button>

@@ -151,7 +151,7 @@ export function QueueBar({ t, items, activeId, onSelect, onRemove, onAdd }: {
   if (items.length === 0) return null;
   return (
     <div className="vs-panel border-t vs-line flex items-center gap-2 px-2 py-1.5 flex-none">
-      <span className="text-xs vs-dim px-1 flex-none">{t.queue} ({items.length})</span>
+      <span className="text-xs vs-dim px-1 flex-none hidden min-[520px]:inline">{t.queue} ({items.length})</span>
       <div className="flex gap-2 overflow-x-auto vs-scroll flex-1 py-0.5">
         {items.map((it) => (
           <div key={it.id}

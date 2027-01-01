@@ -47,7 +47,7 @@ function Menu({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="relative" ref={ref}>
       <button
-        className="vs-touch px-3 h-9 rounded-md hover:bg-[var(--panel-2)] text-sm"
+        className="vs-touch px-2 sm:px-3 h-9 rounded-md hover:bg-[var(--panel-2)] text-[13px] sm:text-sm"
         onClick={() => setOpen((v) => !v)}
       >
         {label}
@@ -67,7 +67,7 @@ const itemCls = "flex w-full items-center gap-2 rounded-md px-3 py-2 text-start 
 export function TopBar(p: TopBarProps) {
   const { t } = p;
   return (
-    <header className="vs-panel border-b vs-line h-12 flex items-center gap-1 px-2 sm:px-3 relative z-30 flex-none">
+    <header className="vs-panel border-b vs-line h-12 flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-3 relative z-30 flex-none overflow-hidden">
       <div className="flex items-center gap-2 me-1 sm:me-3">
         <LogoMark />
         <div className="leading-tight hidden min-[400px]:block">
@@ -99,7 +99,7 @@ export function TopBar(p: TopBarProps) {
           aria-label={t.language}
           value={p.lang}
           onChange={(e) => p.setLang(e.target.value as Lang)}
-          className="vs-touch h-9 rounded-md vs-panel2 border vs-line px-2 text-sm bg-transparent"
+          className="vs-touch h-9 rounded-md vs-panel2 border vs-line px-1.5 sm:px-2 text-[13px] sm:text-sm bg-transparent max-w-[104px] sm:max-w-none"
         >
           <option value="en">English</option>
           <option value="fa">دری (فارسی)</option>
