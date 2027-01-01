@@ -7,7 +7,7 @@
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { initVtracer, vectorize_rgba } from "../src/lib/vtracer/vtracer_wasm.mjs";
 import { PRESET_DEFAULTS, toVtracerOptions, artboardLongSide } from "../src/lib/presets";
-import { buildSvg, parseSvgToLayers, countAnchors, layerPathCount } from "../src/lib/svg";
+import { buildSvg, parseSvgToLayers, countAnchors, layerPathCount, punchWhiteHoles, pathContainsPoint, pathBBox, filterBackgroundLayers, translatePathD, slicePathByLine, flattenPath } from "../src/lib/svg";
 import { buildEps } from "../src/lib/eps";
 import type { PresetId } from "../src/lib/types";
 
@@ -149,6 +149,107 @@ for (const tc of cases) {
   const hasBg = layers.some((l) => l.color === "#FFFFFF" && l.paths.some((d) => d.includes("M0,0")));
   console.log(`${hasBg ? "FAIL" : "OK"} alpha-bg      transparent surround -> ${layers.length} color(s), no full-canvas bg path: ${!hasBg}`);
   if (hasBg) failures++;
+}
+
+// Enclosed-gap behaviour (hand on hip): the white triangle between arm and
+// torso must be see-through (a hole), never a white fill — in both the B&W
+// trace and the color trace after hole-punching. keepWhite must keep it.
+function handOnHip(): RGBA {
+  const c = canvas(600, 700);
+  disc(c, 300, 105, 52, [0, 0, 0]);
+  poly(c, [[255, 175], [345, 175], [355, 520], [245, 520]], [0, 0, 0]);
+  poly(c, [[250, 510], [295, 510], [290, 690], [255, 690]], [0, 0, 0]);
+  poly(c, [[310, 510], [350, 510], [355, 690], [320, 690]], [0, 0, 0]);
+  poly(c, [[242, 182], [138, 312], [238, 492], [276, 464], [186, 330], [266, 212]], [0, 0, 0]);
+  return c;
+}
+const GAP = { x: 232, y: 340 };
+const TORSO = { x: 300, y: 350 };
+const gapFilled = (layers: ReturnType<typeof parseSvgToLayers>["layers"]) =>
+  layers.some((l) => l.paths.some((d) => pathContainsPoint(d, GAP.x, GAP.y)));
+const torsoFilled = (layers: ReturnType<typeof parseSvgToLayers>["layers"]) =>
+  layers.some((l) => l.paths.some((d) => pathContainsPoint(d, TORSO.x, TORSO.y)));
+{
+  const img = handOnHip();
+  const gi = (GAP.y * img.w + GAP.x) * 4;
+  const srcWhite = img.data[gi] === 255;
+  // B&W trace: hole must already be see-through
+  const bwRaw = vectorize_rgba(new Uint8ClampedArray(img.data) as unknown as Uint8Array, img.w, img.h, toVtracerOptions(PRESET_DEFAULTS.silhouette));
+  const bwLayers = parseSvgToLayers(bwRaw).layers;
+  const bwOk = srcWhite && !gapFilled(bwLayers) && torsoFilled(bwLayers);
+  console.log(`${bwOk ? "OK" : "FAIL"} gap-bw        enclosed gap is a hole; torso filled: ${bwOk}`);
+  if (!bwOk) failures++;
+  writeFileSync(new URL("../test-output/gap-bw.svg", import.meta.url), buildSvg(bwLayers, 600, 700, 4096));
+  writeFileSync(new URL("../test-output/gap-bw.eps", import.meta.url), buildEps(bwLayers, 600, 700, 4096, "gap-bw"));
+  // Color trace: punch enclosed white into a hole
+  const colRaw = vectorize_rgba(new Uint8ClampedArray(img.data) as unknown as Uint8Array, img.w, img.h, toVtracerOptions(PRESET_DEFAULTS.logo));
+  const colLayers = parseSvgToLayers(colRaw).layers;
+  const preFilled = gapFilled(colLayers);
+  const punched = punchWhiteHoles(colLayers);
+  // Judge what a transparent export would show: background layer filtered out.
+  const punchOk = !gapFilled(filterBackgroundLayers(punched, 600, 700)) && torsoFilled(filterBackgroundLayers(punched, 600, 700));
+  console.log(`${punchOk ? "OK" : "FAIL"} gap-color     color trace enclosed white punched to hole (pre-punch filled=${preFilled}): ${punchOk}`);
+  if (!punchOk) failures++;
+  writeFileSync(new URL("../test-output/gap-color.svg", import.meta.url), buildSvg(punched, 600, 700, 4096));
+  writeFileSync(new URL("../test-output/gap-color.eps", import.meta.url), buildEps(punched, 600, 700, 4096, "gap-color"));
+  // keepWhite: no punching -> gap stays white-filled
+  const keepOk = torsoFilled(colLayers) && (preFilled || !colLayers.some((l) => l.color === "#FFFFFF"));
+  console.log(`${keepOk ? "OK" : "FAIL"} gap-keepwhite unpunched color trace keeps white gap (filled=${preFilled}): ${keepOk}`);
+  if (!keepOk) failures++;
+}
+
+// Step 3 geometry: translate + knife slicing preserve area and membership.
+{
+  const signedArea = (paths: string[]) => {
+    let total = 0;
+    for (const d of paths) for (const poly of flattenPath(d)) {
+      let a = 0;
+      for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) a += poly[j].x * poly[i].y - poly[i].x * poly[j].y;
+      total += a / 2;
+    }
+    return total;
+  };
+  const filledBy = (paths: string[], x: number, y: number) => paths.filter((d) => pathContainsPoint(d, x, y)).length;
+  const close = (a: number, b: number, tol: number) => Math.abs(a - b) <= tol;
+
+  const rect = "M0,0L100,0L100,100L0,100Z";
+  const moved = translatePathD(rect, 10, 5);
+  const mb = pathBBox(moved);
+  const tOk = !!mb && mb.minX === 10 && mb.minY === 5 && mb.maxX === 110;
+  console.log(`${tOk ? "OK" : "FAIL"} translate     bbox shifted by (+10,+5): ${tOk}`);
+  if (!tOk) failures++;
+
+  const cut1 = slicePathByLine(rect, 50, -10, 50, 110);
+  const a1 = signedArea([rect]), a1c = signedArea(cut1);
+  const s1Ok = cut1.length === 2 && close(Math.abs(a1c), Math.abs(a1), 1) &&
+    filledBy(cut1, 25, 50) === 1 && filledBy(cut1, 75, 50) === 1 && filledBy(cut1, 50, 50) <= 1;
+  console.log(`${s1Ok ? "OK" : "FAIL"} knife-rect    vertical cut -> 2 pieces, area preserved: ${s1Ok} (pieces=${cut1.length} area ${a1c.toFixed(1)} vs ${a1})`);
+  if (!s1Ok) failures++;
+
+  const k = 0.5522847498 * 50, cx = 100, cy = 100;
+  const circle = [
+    `M${cx + 50},${cy}`, `C${cx + 50},${cy + k} ${cx + k},${cy + 50} ${cx},${cy + 50}`,
+    `C${cx - k},${cy + 50} ${cx - 50},${cy + k} ${cx - 50},${cy}`,
+    `C${cx - 50},${cy - k} ${cx - k},${cy - 50} ${cx},${cy - 50}`,
+    `C${cx + k},${cy - 50} ${cx + 50},${cy - k} ${cx + 50},${cy}Z`,
+  ].join("");
+  const cut2 = slicePathByLine(circle, 0, 100, 200, 100);
+  const s2Ok = cut2.length === 2 && close(Math.abs(signedArea(cut2)), Math.PI * 2500, 2500 * 0.04) &&
+    filledBy(cut2, 100, 65) === 1 && filledBy(cut2, 100, 135) === 1 && filledBy(cut2, 100, 100) <= 1;
+  console.log(`${s2Ok ? "OK" : "FAIL"} knife-circle  horizontal cut -> 2 halves: ${s2Ok} (pieces=${cut2.length})`);
+  if (!s2Ok) failures++;
+
+  const uShape = "M20,20L80,20L80,80L65,80L65,40L35,40L35,80L20,80Z";
+  const cut3 = slicePathByLine(uShape, 0, 60, 100, 60);
+  const s3Ok = cut3.length >= 2 && close(Math.abs(signedArea(cut3)), Math.abs(signedArea([uShape])), 1) &&
+    filledBy(cut3, 27, 30) === 1 && filledBy(cut3, 50, 70) === 0 && filledBy(cut3, 27, 70) === 1;
+  console.log(`${s3Ok ? "OK" : "FAIL"} knife-u       cut through both arms keeps area + gap: ${s3Ok} (pieces=${cut3.length})`);
+  if (!s3Ok) failures++;
+
+  const cut4 = slicePathByLine(rect, -10, -50, 110, -50);
+  const s4Ok = cut4.length === 1 && filledBy(cut4, 50, 50) === 1;
+  console.log(`${s4Ok ? "OK" : "FAIL"} knife-miss    line outside shape leaves it intact: ${s4Ok}`);
+  if (!s4Ok) failures++;
 }
 
 console.log(failures ? `\n${failures} FAILURE(S)` : "\nAll engine checks passed. Render-compare EPS next: python3 scripts/render-eps.py");

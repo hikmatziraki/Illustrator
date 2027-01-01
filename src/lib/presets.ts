@@ -12,19 +12,19 @@ export const PRESET_LABELS: Record<PresetId, { en: string; fa: string }> = {
 export const PRESET_DEFAULTS: Record<PresetId, TraceSettings> = {
   silhouette: {
     preset: "silhouette", colors: 2, threshold: 128, detail: 55,
-    smoothness: 55, speckle: 8, removeBackground: true, artboard: "4k",
+    smoothness: 55, speckle: 8, removeBackground: true, keepWhite: false, artboard: "4k",
   },
   logo: {
     preset: "logo", colors: 8, threshold: 128, detail: 65,
-    smoothness: 45, speckle: 4, removeBackground: true, artboard: "4k",
+    smoothness: 45, speckle: 4, removeBackground: true, keepWhite: false, artboard: "4k",
   },
   illustration: {
     preset: "illustration", colors: 16, threshold: 128, detail: 60,
-    smoothness: 50, speckle: 6, removeBackground: true, artboard: "4k",
+    smoothness: 50, speckle: 6, removeBackground: true, keepWhite: false, artboard: "4k",
   },
   photo: {
     preset: "photo", colors: 24, threshold: 128, detail: 45,
-    smoothness: 35, speckle: 12, removeBackground: false, artboard: "4k",
+    smoothness: 35, speckle: 12, removeBackground: false, keepWhite: false, artboard: "4k",
   },
 };
 

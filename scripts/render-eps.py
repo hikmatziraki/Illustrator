@@ -194,7 +194,7 @@ def render_svg(path):
     scale_down = 900 / max(W, H)
     w, h = max(1, round(W * scale_down)), max(1, round(H * scale_down))
     img = Image.new("RGB", (w, h), (255, 255, 255))
-    for gm in re.finditer(r'<g fill="([^"]+)">(.*?)</g>', text, re.S):
+    for gm in re.finditer(r'<g fill="([^"]+)"[^>]*>(.*?)</g>', text, re.S):
         hexcol = gm.group(1).lstrip("#")
         color = tuple(int(hexcol[i:i+2], 16) for i in (0, 2, 4))
         subs_list = []
@@ -206,7 +206,7 @@ def render_svg(path):
     return img
 
 def main():
-    names = sys.argv[1:] or ["silhouette", "logo", "illustration", "photo"]
+    names = sys.argv[1:] or ["silhouette", "logo", "illustration", "photo", "gap-bw", "gap-color"]
     failures = 0
     for name in names:
         ep = OUT / f"{name}.eps"; sp = OUT / f"{name}.svg"
@@ -227,6 +227,21 @@ def main():
         mad = total / (a.size[0]*a.size[1])
         pct = 100 * big / (a.size[0]*a.size[1])
         ok = mad < 2.0 and pct < 1.0
+        if name.startswith("gap"):
+            # enclosed gap (232,340)/600x700 must show paper in BOTH renders;
+            # torso (300,350) must be dark. EPS has no alpha: "see-through"
+            # means no white fill paints the gap (paper shows), torso painted.
+            gw, gh = a.size
+            def smp(img, fx, fy):
+                x = min(gw-1, int(fx*gw)); y = min(gh-1, int(fy*gh))
+                return img.load()[x, y]
+            ga, gb = smp(a, 232/600, 340/700), smp(b, 232/600, 340/700)
+            ta, tb = smp(a, 300/600, 350/700), smp(b, 300/600, 350/700)
+            def bright(c): return sum(c)/3 > 240
+            def dark(c): return sum(c)/3 < 60
+            gap_ok = bright(ga) and bright(gb) and dark(ta) and dark(tb)
+            print(f"  gap-check {name}: EPS gap={ga} torso={ta} | SVG gap={gb} torso={tb} -> {'OK' if gap_ok else 'FAIL'}")
+            ok = ok and gap_ok
         if not ok: failures += 1
         print(f"{'OK  ' if ok else 'FAIL'} {name}: EPS-vs-SVG mean abs diff {mad:.3f}, pixels differing >12: {pct:.3f}%")
     print("NOTE: subset renderer, not Ghostscript (gs unavailable in sandbox).")

@@ -1,7 +1,7 @@
 import type { Dict } from "../lib/i18n";
 import type { ColorLayer, TraceSettings } from "../lib/types";
 import { PRESET_LABELS, PRESET_ORDER } from "../lib/presets";
-import { IconEye, IconEyeOff, IconDownload, IconArchive, IconX, IconUpload, IconImage, IconSparkles } from "./icons";
+import { IconEye, IconEyeOff, IconDownload, IconArchive, IconX, IconUpload, IconImage, IconSparkles, IconLock, IconUnlock, IconChevronUp, IconChevronDown, IconSplit } from "./icons";
 
 function Slider({ label, value, min, max, step = 1, onChange, disabled, fmt }: {
   label: string; value: number; min: number; max: number; step?: number;
@@ -32,10 +32,10 @@ function Toggle({ label, on, onChange }: { label: string; on: boolean; onChange:
   );
 }
 
-export function TracePanel({ t, lang, settings, patch, hasImage, onAiRemove, aiBusy }: {
+export function TracePanel({ t, lang, settings, patch, hasImage, onAiRemove, aiBusy, onSeparateAll }: {
   t: Dict; lang: "en" | "fa"; settings: TraceSettings;
   patch: (p: Partial<TraceSettings>) => void; hasImage: boolean;
-  onAiRemove: () => void; aiBusy: boolean;
+  onAiRemove: () => void; aiBusy: boolean; onSeparateAll: () => void;
 }) {
   const bw = settings.preset === "silhouette";
   return (
@@ -71,6 +71,17 @@ export function TracePanel({ t, lang, settings, patch, hasImage, onAiRemove, aiB
       <Toggle label={t.removeBg} on={settings.removeBackground}
         onChange={(v) => patch({ removeBackground: v })} />
 
+      <Toggle label={t.keepWhite} on={settings.keepWhite}
+        onChange={(v) => patch({ keepWhite: v })} />
+      <p className="text-[11px] vs-dim leading-snug -mt-1">{t.keepWhiteHint}</p>
+
+      <div>
+        <button className="vs-touch w-full min-h-11 rounded-lg border vs-line vs-panel2 text-sm font-medium flex items-center justify-center gap-2 disabled:opacity-40 disabled:pointer-events-none"
+          disabled={!hasImage} onClick={onSeparateAll}>
+          <IconSplit size={17} />{t.separateObjects}
+        </button>
+      </div>
+
       <div>
         <button className="vs-touch w-full min-h-11 rounded-lg border vs-line vs-panel2 text-sm font-medium flex items-center justify-center gap-2 disabled:opacity-40 disabled:pointer-events-none"
           disabled={!hasImage || aiBusy} onClick={onAiRemove}>
@@ -96,24 +107,42 @@ export function TracePanel({ t, lang, settings, patch, hasImage, onAiRemove, aiB
   );
 }
 
-export function LayersPanel({ t, layers, onToggle }: {
-  t: Dict; layers?: ColorLayer[]; onToggle: (idx: number) => void;
+export function LayersPanel({ t, layers, onToggle, onRename, onToggleLock, onReorder, onRecolor }: {
+  t: Dict; layers?: ColorLayer[];
+  onToggle: (idx: number) => void;
+  onRename: (idx: number, name: string) => void;
+  onToggleLock: (idx: number) => void;
+  onReorder: (idx: number, dir: 1 | -1) => void;
+  onRecolor: (idx: number, hex: string) => void;
 }) {
   if (!layers || layers.length === 0)
     return <div className="p-4 text-sm vs-dim">{t.noResult}</div>;
+  const iconBtn = "vs-touch w-9 h-9 grid place-items-center rounded-md hover:bg-[var(--panel)] flex-none disabled:opacity-30 disabled:pointer-events-none";
   return (
     <div className="p-3">
       <ul className="space-y-1">
         {layers.map((l, i) => (
-          <li key={i} className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-[var(--panel-2)] min-h-[44px]">
-            <span className="w-6 h-6 rounded-md border vs-line flex-none" style={{ background: l.color }} />
-            <span className="text-sm font-mono tabular-nums">{l.color}</span>
-            <span className="text-xs vs-dim ms-auto">{l.paths.length} {t.paths}</span>
-            <button className="vs-touch w-10 h-10 grid place-items-center rounded-md hover:bg-[var(--panel)] flex-none"
-              onClick={() => onToggle(i)} aria-pressed={l.visible}
+          <li key={i} className={`flex items-center gap-1.5 rounded-lg px-1.5 py-1 hover:bg-[var(--panel-2)] min-h-[44px] ${l.locked ? "opacity-60" : ""}`}>
+            <label className="relative w-7 h-7 rounded-md border vs-line flex-none cursor-pointer overflow-hidden" style={{ background: l.color }} title={l.color}>
+              <input type="color" value={l.color} aria-label={t.applyColor}
+                onChange={(e) => onRecolor(i, e.target.value.toUpperCase())}
+                className="absolute inset-0 opacity-0 cursor-pointer w-full h-full" />
+            </label>
+            <input type="text" value={l.name ?? ""} placeholder={l.color}
+              aria-label={t.layerName}
+              onChange={(e) => onRename(i, e.target.value)}
+              className="min-w-0 flex-1 bg-transparent text-sm px-1 py-1 rounded-md border border-transparent focus:border-[var(--accent)] outline-none" />
+            <span className="text-[11px] vs-dim flex-none">{l.paths.length}</span>
+            <button className={iconBtn} onClick={() => onToggle(i)} aria-pressed={l.visible}
               aria-label={l.visible ? "hide" : "show"}>
-              {l.visible ? <IconEye size={18} /> : <span className="vs-dim"><IconEyeOff size={18} /></span>}
+              {l.visible ? <IconEye size={17} /> : <span className="vs-dim"><IconEyeOff size={17} /></span>}
             </button>
+            <button className={iconBtn} onClick={() => onToggleLock(i)} aria-pressed={!!l.locked}
+              aria-label={l.locked ? t.unlock : t.lock}>
+              {l.locked ? <IconLock size={16} /> : <span className="vs-dim"><IconUnlock size={16} /></span>}
+            </button>
+            <button className={iconBtn} disabled={i === 0} onClick={() => onReorder(i, -1)} aria-label="move up"><IconChevronUp size={16} /></button>
+            <button className={iconBtn} disabled={i === layers.length - 1} onClick={() => onReorder(i, 1)} aria-label="move down"><IconChevronDown size={16} /></button>
           </li>
         ))}
       </ul>
@@ -122,9 +151,10 @@ export function LayersPanel({ t, layers, onToggle }: {
   );
 }
 
-export function ExportPanel({ t, canExport, onSvg, onEps, onPng, onZip, busy, transparent, onToggleTransparent }: {
+export function ExportPanel({ t, canExport, onSvg, onEps, onPng, onZip, busy, transparent, onToggleTransparent, onZipParts, partsLabel }: {
   t: Dict; canExport: boolean; onSvg: () => void; onEps: () => void; onPng: () => void; onZip: () => void;
   busy: boolean; transparent: boolean; onToggleTransparent: (v: boolean) => void;
+  onZipParts: () => void; partsLabel: string;
 }) {
   const btn = "vs-touch w-full min-h-11 rounded-lg font-medium text-sm flex items-center justify-center gap-2 disabled:opacity-40 disabled:pointer-events-none";
   return (
@@ -141,6 +171,9 @@ export function ExportPanel({ t, canExport, onSvg, onEps, onPng, onZip, busy, tr
       </button>
       <button className={`${btn} border vs-line vs-panel2`} disabled={!canExport || busy} onClick={onZip}>
         <IconArchive size={17} />{t.downloadZip}
+      </button>
+      <button className={`${btn} border vs-line vs-panel2`} disabled={!canExport || busy} onClick={onZipParts}>
+        <IconSplit size={17} />{partsLabel}
       </button>
       <p className="text-xs vs-dim pt-1">{t.epsNote}</p>
       {!canExport && <p className="text-xs vs-dim">{t.noResult}</p>}

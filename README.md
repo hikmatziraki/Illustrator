@@ -2,9 +2,8 @@
 
 Convert raster images (PNG · JPG · WEBP, up to 20 MB) into clean, true vector
 files — **SVG** and **EPS compatible with Illustrator 10** — entirely in the
-browser. No uploads for guests: tracing runs in a Web Worker, nothing leaves
-the tab unless you explicitly click **Save** (which requires a free email
-sign-in and Supabase).
+browser. Guest mode is the default (accounts/saving via Supabase are
+deferred): tracing runs in a Web Worker and nothing leaves the tab.
 
 - **Engine:** [VTracer](https://github.com/visioncortex/vtracer) compiled to
   WebAssembly (`@visioncortex/vtracer` 1.1.0, MIT OR Apache-2.0), running in a
@@ -21,6 +20,22 @@ sign-in and Supabase).
   stacking (no hairline gaps), no embedded rasters, no strokes/fonts.
 - **EPS:** PostScript Level 2 (`%!PS-Adobe-3.0 EPSF-3.0`), flat RGB fills via
   `setrgbcolor`, correct `%%BoundingBox`, no transparency/gradients/strokes.
+- **Transparent exports:** SVG/EPS/PNG without the background (checkerboard
+  preview). Enclosed white gaps (e.g. between arm and torso) export as real
+  holes in compound paths; a *Keep white shapes* option preserves them for
+  black-and-white art.
+- **Edit the parts:** click / box / lasso / shift-click selection, drag to
+  move, recolor, group & ungroup (double-click to enter a group, `Esc` to
+  exit), separate compound paths into objects, a knife tool that slices
+  shapes along your stroke, `Delete`, and a magic eraser that leaves true
+  transparency (never reveals the shape underneath). The layers panel can
+  recolor, rename, reorder, lock and show/hide each color layer.
+- **Per-part export:** ZIP with one SVG + EPS per selected path (or every
+  path in the artwork).
+- **AI background removal:** self-hosted MediaPipe selfie segmentation
+  (Apache-2.0; WASM + models in `public/selfie/`) — runs fully offline in
+  the browser, no CDN. Best on portraits/people; the edge flood-fill above
+  covers other photos.
 - **Artboard:** native size, 4K (4096 px long side) or 8K (8192), batch ZIP.
 - **UI:** Illustrator-like dark studio (light-theme option), top menus, tool
   strip, Image Trace / Color Layers / Export panels, status bar with zoom,
@@ -51,6 +66,7 @@ below.
 | EPS (PS Level 2) writer | `src/lib/eps.ts` |
 | Presets & slider → VTracer option mapping | `src/lib/presets.ts` |
 | Studio UI | `app/page.tsx`, `src/components/{chrome,panels,Artboard}.tsx` |
+| AI background removal (MediaPipe, self-hosted) | `public/selfie/`, `runAiRemove` in `app/page.tsx` |
 | Supabase client (anon key only) | `src/lib/supabase.ts` |
 | DB + storage RLS migration | `supabase/migrations/20270101000000_projects.sql` |
 
@@ -96,8 +112,9 @@ them the deployment simply runs in guest mode.
 ## Tests
 
 ```bash
-npm run test:engine            # VTracer WASM + SVG/EPS exporters, 4 synthetic cases
+npm run test:engine            # VTracer WASM + SVG/EPS exporters, gap holes, knife/translate geometry
 python3 scripts/render-eps.py  # EPS-vs-SVG geometry compare (pure-Python PS-subset renderer)
+node scripts/browser-test.mjs  # full headless-Chromium suite (requires a running server + puppeteer env)
 ```
 
 Verified during development (2027-01-01), full details in git history:
@@ -110,6 +127,14 @@ Verified during development (2027-01-01), full details in git history:
   all four EPS files render matching the SVG (mean abs. diff ≤ 0.43).
 - ✅ Production build (`next build`) passes TypeScript + bundling, worker
   and WASM assets included.
+- ✅ **78/78 browser checks on the production build** (`next start`):
+  tracing, presets/sliders, undo/redo, queue, drag & drop, paste, Dari RTL,
+  transparent exports, **enclosed-gap see-through in PNG/SVG/EPS**,
+  keep-white option, eraser transparency (control→erased proof), real AI
+  portrait segmentation (PNG corners alpha 0, face opaque; self-hosted, no
+  CDN calls), selection/box/lasso/move/recolor/group/ungroup/delete,
+  separate-objects, knife, layers rename/lock/reorder/recolor, per-part
+  ZIP exports, mobile 360 px layout.
 - ⚠️ Not tested: Adobe Illustrator 10 itself (not available here — the EPS
   uses only a conservative Level-2 operator subset), the Supabase migration
   against a live project (needs the project connected from the Arena
@@ -128,6 +153,8 @@ Checked 2027-01-01 against the npm registry:
 | jszip | 3.10.2 | MIT OR GPL-3.0-or-later (used under MIT) |
 | @visioncortex/vtracer (vendored WASM) | 1.1.0 | MIT OR Apache-2.0 |
 | tailwindcss / @tailwindcss/postcss | 4.3.5 | MIT |
+| @mediapipe/selfie_segmentation | 0.1.1675465747 | Apache-2.0 |
+| @mediapipe/tasks-vision | (removed — CDN-only assets) | Apache-2.0 |
 | typescript (dev) | 5.9.x | Apache-2.0 |
 | tsx (dev, tests/scripts) | 4.23.18 | MIT |
 

@@ -54,6 +54,22 @@ async function waitDownload(suffix, timeoutMs = 30000) {
   }
   return null;
 }
+/** Sample alpha channel of a PNG/SVG (base64) at fractional points, in-page. */
+async function sampleImageAlphas(b64, points, mime = "image/png") {
+  return page.evaluate(async (b64, points, mime) => {
+    const img = new Image();
+    await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = `data:${mime};base64,` + b64; });
+    const c = document.createElement("canvas");
+    c.width = img.naturalWidth; c.height = img.naturalHeight;
+    const ctx = c.getContext("2d");
+    ctx.drawImage(img, 0, 0);
+    return points.map(([fx, fy]) => {
+      const x = Math.min(c.width - 1, Math.max(0, Math.floor(fx * c.width)));
+      const y = Math.min(c.height - 1, Math.max(0, Math.floor(fy * c.height)));
+      return ctx.getImageData(x, y, 1, 1).data[3];
+    });
+  }, b64, points, mime);
+}
 async function footerText() {
   return (await page.evaluate(() => document.querySelector("footer")?.textContent || "")).replace(/\s+/g, " ").trim();
 }
@@ -61,16 +77,47 @@ async function svgPathCount() {
   return page.evaluate(() => document.querySelectorAll("svg path[data-oid], svg g > path, svg path").length);
 }
 async function waitTraced(label) {
+  // Snapshot at entry: a debounced (650ms) re-trace may not have STARTED yet
+  // when we poll, so a stale "Ready" footer must not satisfy the wait.
+  // Accept only: (a) we saw Tracing then Ready, or (b) footer/path-count
+  // actually changed since entry and it is Ready now.
+  const f0 = await footerText();
+  const c0 = await svgPathCount();
   const t0 = Date.now();
   let sawTracing = false;
+  let stableSince = 0;
   while (Date.now() - t0 < 90000) {
     const f = await footerText();
-    if (/Tracing/.test(f)) sawTracing = true;
-    if (sawTracing && /Ready/.test(f)) return f;
-    if (!sawTracing && /paths/.test(f) && /Ready/.test(f) && (await svgPathCount()) > 0) return f;
-    await sleep(350);
+    if (/Tracing/.test(f)) { sawTracing = true; stableSince = 0; }
+    if (/Ready/.test(f) && !/Tracing/.test(f)) {
+      if (sawTracing) return f;
+      const c = await svgPathCount();
+      if (c > 0 && (c !== c0 || f !== f0)) return f;
+      if (c > 0 && /paths/.test(f)) {
+        // Fast trace (drop/paste) may finish before our first poll: accept
+        // once Ready with path counts has been stable >1.2s (past the 650ms
+        // debounce — a pending re-trace would have shown Tracing by then).
+        // (/paths/ required: the initial empty footer also starts "Ready".)
+        if (!stableSince) stableSince = Date.now();
+        else if (Date.now() - stableSince > 1200) return f;
+      } else stableSince = 0;
+    }
+    await sleep(200);
   }
   throw new Error(`timeout waiting traced (${label}); footer=${await footerText()}`);
+}
+
+/** Poll rendered path count until stable (no trace in flight / pending). */
+async function waitStableCount() {
+  let prev = -1, stable = 0;
+  for (let i = 0; i < 50; i++) {
+    const c = await page.evaluate(() => document.querySelectorAll("svg path[data-layer]").length);
+    const f = await footerText();
+    if (c === prev && !/Tracing/.test(f)) { if (++stable >= 3) return c; } else stable = 0;
+    prev = c;
+    await sleep(300);
+  }
+  return prev;
 }
 async function waitReadyAfterChange(prevFooter, label) {
   const t0 = Date.now();
@@ -363,11 +410,20 @@ await clickButtonByText(/^8K/);
   await page.keyboard.down("Control"); await page.keyboard.press("e"); await page.keyboard.up("Control");
   const f = await waitDownload(".svg", 15000);
   row("Ctrl+E export SVG", "SVG downloaded", !!f, f || "");
-  const [chooser] = await Promise.all([
-    page.waitForFileChooser({ timeout: 8000 }).catch(() => null),
-    (async () => { await page.keyboard.down("Control"); await page.keyboard.press("o"); await page.keyboard.up("Control"); })(),
-  ]);
-  row("Ctrl+O open chooser", "native file chooser fires", !!chooser);
+  const pressCtrlO = async () => {
+    const [c] = await Promise.all([
+      page.waitForFileChooser({ timeout: 8000 }).catch(() => null),
+      (async () => { await page.keyboard.down("Control"); await page.keyboard.press("o"); await page.keyboard.up("Control"); })(),
+    ]);
+    return c;
+  };
+  let chooser = await pressCtrlO();
+  let chooserInfo = "";
+  if (!chooser) { // one retry — headless CDP sometimes drops fileChooserOpened
+    chooserInfo = "retry; focus=" + await page.evaluate(() => document.activeElement?.tagName + "/" + (document.activeElement?.getAttribute("role") || ""));
+    chooser = await pressCtrlO();
+  }
+  row("Ctrl+O open chooser", "native file chooser fires", !!chooser, chooserInfo);
   if (chooser) await chooser.cancel().catch(() => {});
 }
 // Theme toggle
@@ -533,7 +589,7 @@ await clickButtonByText(/^8K/);
 
   // Magic eraser
   const artCount = () => page.evaluate(() => document.querySelectorAll("svg path[data-layer]").length);
-  const before2 = await artCount();
+  const before2 = await waitStableCount();
   await page.evaluate(() => {
     const b = [...document.querySelectorAll("button")].find((x) => (x.getAttribute("title") || "").includes("Magic eraser"));
     b?.click();
@@ -558,20 +614,435 @@ await clickButtonByText(/^8K/);
   const restored = await artCount();
   row("Eraser undo", "Ctrl+Z restores erased path", restored === before2, `${restored} vs ${before2}`);
 
-  // AI background-removal button (wired: busy state or toast feedback)
-  await clickButtonByText(/^Image Trace$/, true);
-  await sleep(400);
-  await clickButtonByText(/AI background removal/);
-  let aiFb = false, aiMode = "no feedback in 45s";
-  const t0 = Date.now();
-  while (Date.now() - t0 < 45000 && !aiFb) {
-    const txt = await page.evaluate(() => document.body.innerText || "");
-    if (/AI segmenting/.test(txt)) { aiFb = true; aiMode = "busy state shown (model loading)"; }
-    else if (/AI removal unavailable/.test(txt)) { aiFb = true; aiMode = "graceful failure toast (CDN unreachable in sandbox)"; }
-    else if (/AI background removed|AI found no clear/.test(txt)) { aiFb = true; aiMode = "completed"; }
-    if (!aiFb) await sleep(1000);
+  // AI background removal — must REALLY segment a portrait photo (Step 3 req)
+  const PORTRAIT = process.env.PORTRAIT || "/tmp/tests/portrait.jpg";
+  if (existsSync(PORTRAIT)) {
+    const input3 = await page.$('input[type="file"]');
+    await input3.uploadFile(PORTRAIT);
+    await waitTraced("portrait trace");
+    await clickButtonByText(/^Image Trace$/, true);
+    await sleep(300);
+    await clickButtonByText(/AI background removal/);
+    let aiDone = false, aiWhy = "timeout (no completion toast in 150s)";
+    const t0 = Date.now();
+    while (Date.now() - t0 < 150000 && !aiDone) {
+      const txt = await page.evaluate(() => document.body.innerText || "");
+      if (/AI background removed/.test(txt)) { aiDone = true; aiWhy = "toast: AI background removed"; }
+      else if (/AI removal unavailable/.test(txt)) aiWhy = "unavailable: " + (/AI removal unavailable[^\n]*/.exec(txt)?.[0] || "");
+      else if (/AI found no clear/.test(txt)) aiWhy = "model ran but found no subject";
+      if (!aiDone) await sleep(1500);
+    }
+    row("AI background removal (real)", "portrait segmented, background actually removed", aiDone, aiWhy);
+    if (aiDone) {
+      await clickButtonByText(/^Export$/, true);
+      await sleep(300);
+      await clickButtonByText(/Download PNG/);
+      const fP = await waitDownload(".png", 30000);
+      let cornerOk = false, info = fP || "no png";
+      if (fP) {
+        const b64 = readFileSync(`${DL}/${fP}`).toString("base64");
+        const alphas = await sampleImageAlphas(b64, [[0.05, 0.08], [0.95, 0.08], [0.04, 0.5], [0.96, 0.5], [0.5, 0.42]]);
+        cornerOk = alphas.slice(0, 4).every((a) => a < 10) && alphas[4] > 200;
+        info = `alphas TL,TR,ML,MR,face = ${alphas.join(",")}`;
+      }
+      row("AI result transparency", "PNG corners transparent, subject opaque", cornerOk, info);
+    }
+  } else {
+    row("AI background removal (real)", "portrait fixture present", false, `missing ${PORTRAIT}`);
   }
-  row("AI background removal button", "responds (busy / result / graceful toast)", aiFb, aiMode);
+}
+
+
+/* ================= Step 3: parts editing + gap/eraser requirements ================= */
+{
+  const artCount3 = () => page.evaluate(() => document.querySelectorAll("svg path[data-layer]").length);
+  const selCount = () => page.evaluate(() => { const m = /(\d+) selected/.exec(document.body.innerText || ""); return m ? parseInt(m[1]) : 0; });
+  const findHit = (avoidKey) => page.evaluate((avoidKey) => {
+    const svg = [...document.querySelectorAll("svg")].find((s2) => { const v = s2.getAttribute("viewBox"); return v && parseFloat(v.split(" ")[2]) > 50; });
+    if (!svg) return null;
+    const r = svg.getBoundingClientRect();
+    for (let gy = 0.08; gy < 0.95; gy += 0.03) for (let gx = 0.08; gx < 0.95; gx += 0.03) {
+      const el = document.elementFromPoint(r.left + r.width * gx, r.top + r.height * gy);
+      if (el && el.tagName.toLowerCase() === "path" && el.hasAttribute("data-layer")) {
+        const key = el.getAttribute("data-layer") + "." + el.getAttribute("data-pi");
+        if (key !== avoidKey) return { x: r.left + r.width * gx, y: r.top + r.height * gy, key };
+      }
+    }
+    return null;
+  }, avoidKey || "");
+  const flipSwitch3 = (label) => page.evaluate((label) => {
+    const sw = [...document.querySelectorAll('[role="switch"]')].find((x) => (x.parentElement?.textContent || "").includes(label));
+    if (sw) { sw.click(); return true; }
+    return false;
+  }, label);
+  const switchState = (label) => page.evaluate((label) => {
+    const sw = [...document.querySelectorAll('[role="switch"]')].find((x) => (x.parentElement?.textContent || "").includes(label));
+    return sw ? sw.getAttribute("aria-checked") : null;
+  }, label);
+  const setColorInputAt = (sel, idx, value) => page.evaluate((sel, idx, value) => {
+    const inp = [...document.querySelectorAll(sel)][idx];
+    if (!inp) return false;
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+    setter.call(inp, value);
+    inp.dispatchEvent(new Event("input", { bubbles: true }));
+    inp.dispatchEvent(new Event("change", { bubbles: true }));
+    return true;
+  }, sel, idx, value);
+  const freshUpload = async (file, label) => {
+    await page.goto(BASE, { waitUntil: "networkidle2", timeout: 60000 });
+    const inp = await page.$('input[type="file"]');
+    await inp.uploadFile(file);
+    await waitTraced(label);
+  };
+  const selectToolBtn = () => page.evaluate(() => {
+    const b = [...document.querySelectorAll("button")].find((x) => (x.getAttribute("title") || "").includes("Select"));
+    if (b) { b.click(); return true; }
+    return false;
+  });
+  const barButton = (txt) => page.evaluate((txt) => {
+    const bar = document.querySelector("[data-vs-ui]");
+    const b = bar ? [...bar.querySelectorAll("button")].find((x) => (x.textContent || "").includes(txt)) : null;
+    if (b) { b.click(); return true; }
+    return false;
+  }, txt);
+  const svgFrac = (fx, fy) => page.evaluate((fx, fy) => {
+    const svg = [...document.querySelectorAll("svg")].find((s2) => { const v = s2.getAttribute("viewBox"); return v && parseFloat(v.split(" ")[2]) > 50; });
+    const r = svg.getBoundingClientRect();
+    return { x: r.left + r.width * fx, y: r.top + r.height * fy };
+  }, fx, fy);
+  const dragLine = async (a, b, steps = 10) => {
+    await page.mouse.move(a.x, a.y);
+    await page.mouse.down();
+    for (let i = 1; i <= steps; i++) await page.mouse.move(a.x + (b.x - a.x) * i / steps, a.y + (b.y - a.y) * i / steps);
+    await page.mouse.up();
+    await sleep(500);
+  };
+
+  // ---------- A. selection / move / recolor / group (logo) ----------
+  await freshUpload(`${ROOT}public/samples/logo.png`, "step3 logo trace");
+  await selectToolBtn();
+  const hit1 = await findHit("");
+  if (hit1) await page.mouse.click(hit1.x, hit1.y);
+  await sleep(400);
+  row("Select tool: click", "clicked path becomes the selection (bar shows 1 selected)", !!hit1 && (await selCount()) === 1, `hit=${hit1?.key}`);
+  const hit2 = await findHit(hit1?.key);
+  if (hit2) { await page.keyboard.down("Shift"); await page.mouse.click(hit2.x, hit2.y); await page.keyboard.up("Shift"); }
+  await sleep(400);
+  row("Shift+click", "second path added to selection (2 selected)", (await selCount()) === 2, `hit2=${hit2?.key}`);
+  // box select
+  await page.keyboard.press("Escape");
+  await sleep(300);
+  const bStart = await page.evaluate(() => {
+    const svg = [...document.querySelectorAll("svg")].find((s2) => { const v = s2.getAttribute("viewBox"); return v && parseFloat(v.split(" ")[2]) > 50; });
+    const r = svg.getBoundingClientRect();
+    for (const [fx, fy] of [[0.03, 0.03], [0.97, 0.03], [0.03, 0.97], [0.97, 0.97], [0.5, 0.04], [0.5, 0.96]]) {
+      const x = r.left + r.width * fx, y = r.top + r.height * fy;
+      const el = document.elementFromPoint(x, y);
+      if (!(el && el.tagName.toLowerCase() === "path" && el.hasAttribute("data-layer"))) return { x, y };
+    }
+    return null;
+  });
+  const bB = await svgFrac(0.9, 0.9);
+  await dragLine(bStart || (await svgFrac(0.05, 0.05)), bB);
+  const boxN = await selCount();
+  row("Box select", "drag rectangle selects enclosed paths (>=1)", boxN >= 1, `selected=${boxN}`);
+  // lasso select
+  await page.keyboard.press("Escape");
+  await sleep(300);
+  await page.evaluate(() => { [...document.querySelectorAll("button")].find((x) => (x.getAttribute("title") || "").includes("Lasso"))?.click(); });
+  await sleep(200);
+  const lc = await svgFrac(0.3, 0.45);
+  await page.mouse.move(lc.x - 90, lc.y - 70);
+  await page.mouse.down();
+  for (let i = 1; i <= 24; i++) {
+    const a = (i / 24) * Math.PI * 2;
+    await page.mouse.move(lc.x + Math.cos(a) * 110, lc.y + Math.sin(a) * 80);
+  }
+  await page.mouse.up();
+  await sleep(500);
+  const lassoN = await selCount();
+  row("Lasso select", "freehand loop selects paths inside (>=1)", lassoN >= 1, `selected=${lassoN}`);
+  // move
+  await selectToolBtn();
+  const hitM = await findHit("");
+  const dsBefore = await page.evaluate(() => [...document.querySelectorAll("path[data-layer]")].map((p) => p.getAttribute("d")).join("|"));
+  if (hitM) await dragLine(hitM, { x: hitM.x + 45, y: hitM.y + 25 });
+  await sleep(400);
+  const dsAfter = await page.evaluate(() => [...document.querySelectorAll("path[data-layer]")].map((p) => p.getAttribute("d")).join("|"));
+  row("Move selected (drag)", "path coordinates change after drag", !!hitM && dsBefore !== dsAfter, "");
+  // recolor
+  await setColorInputAt("[data-vs-ui] input[type=color]", 0, "#FF00FF");
+  await sleep(200);
+  await barButton("Apply color");
+  await sleep(500);
+  const hasMagenta = await page.evaluate(() => !!document.querySelector('g[fill="#FF00FF"]'));
+  row("Recolor selection", "selected paths take the picked color", hasMagenta, "");
+  // group + export check
+  await page.keyboard.press("Escape");
+  await sleep(250);
+  const gHit1 = await findHit("");
+  if (gHit1) await page.mouse.click(gHit1.x, gHit1.y);
+  await sleep(300);
+  const gHit2 = await findHit(gHit1?.key);
+  if (gHit2) { await page.keyboard.down("Shift"); await page.mouse.click(gHit2.x, gHit2.y); await page.keyboard.up("Shift"); }
+  await sleep(300);
+  await barButton("Group");
+  await sleep(400);
+  await clickButtonByText(/^Export$/, true);
+  await sleep(300);
+  await clickButtonByText(/Download SVG/);
+  const fGrp = await waitDownload(".svg", 20000);
+  const svgGrp = fGrp ? readFileSync(`${DL}/${fGrp}`, "utf8") : "";
+  row("Group paths (bar)", "exported SVG nests a named <g data-group>", svgGrp.includes("data-group="), fGrp || "no download");
+  // double-click enter group -> dimming; Escape exits; ungroup; delete key
+  const dimmed = () => page.evaluate(() => [...document.querySelectorAll("path[data-layer]")].some((p2) => p2.getAttribute("opacity") === "0.22"));
+  if (gHit1) await page.mouse.click(gHit1.x, gHit1.y, { count: 2 });
+  await sleep(500);
+  row("Double-click enter group", "non-group paths dim to 0.22 opacity", await dimmed(), "");
+  await page.keyboard.press("Escape");
+  await sleep(400);
+  row("Escape exits group", "dimming cleared", !(await dimmed()), "");
+  const uHit = await findHit("");
+  if (uHit) await page.mouse.click(uHit.x, uHit.y);
+  await sleep(300);
+  await barButton("Ungroup");
+  await sleep(400);
+  await clickButtonByText(/^Export$/, true);
+  await sleep(300);
+  await clickButtonByText(/Download SVG/);
+  const fUng = await waitDownload(".svg", 20000);
+  const svgUng = fUng ? readFileSync(`${DL}/${fUng}`, "utf8") : "";
+  row("Ungroup", "exported SVG no longer nests the group", !!fUng && !svgUng.includes("data-group="), fUng || "no download");
+  await page.keyboard.press("Escape");
+  await sleep(250);
+  await page.keyboard.press("Escape"); // 1st exits group, 2nd clears selection
+  await sleep(300);
+  const dHit = await findHit("");
+  const dBefore = await waitStableCount();
+  if (dHit) await page.mouse.click(dHit.x, dHit.y);
+  await sleep(300);
+  const dSel = await selCount();
+  await page.keyboard.press("Delete");
+  await sleep(500);
+  const dAfter = await artCount3();
+  row("Delete key", "selected path removed (-1)", dSel === 1 && dAfter === dBefore - 1, `sel=${dSel} ${dBefore} -> ${dAfter}`);
+
+  // ---------- B. separate objects (gap silhouette) ----------
+  await freshUpload(`${ROOT}public/samples/gap-silhouette.png`, "step3 gap trace");
+  const sepBefore = await artCount3();
+  await clickButtonByText(/Separate objects/);
+  await sleep(600);
+  const sepAfter = await artCount3();
+  row("Separate objects", "compound path splits into one path per subpath", sepAfter > sepBefore, `${sepBefore} -> ${sepAfter}`);
+
+  // ---------- C. knife (logo) ----------
+  await freshUpload(`${ROOT}public/samples/logo.png`, "step3 knife trace");
+  const knifeBefore = await artCount3();
+  await page.evaluate(() => { [...document.querySelectorAll("button")].find((x) => (x.getAttribute("title") || "").includes("Knife"))?.click(); });
+  await sleep(250);
+  const kA = await svgFrac(0.3, 0.45), kB = await svgFrac(0.7, 0.45);
+  await dragLine(kA, kB, 14);
+  await sleep(600);
+  const knifeAfter = await artCount3();
+  row("Knife tool", "stroke across a shape splits it (path count grows)", knifeAfter > knifeBefore, `${knifeBefore} -> ${knifeAfter}`);
+
+  // ---------- D. layers panel (logo) ----------
+  await freshUpload(`${ROOT}public/samples/logo.png`, "step3 layers trace");
+  await clickButtonByText(/^Color layers$/, true);
+  await sleep(400);
+  const renamed = await page.evaluate(() => {
+    const inp = document.querySelector('aside li input[type="text"]');
+    if (!inp) return false;
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+    setter.call(inp, "Sky");
+    inp.dispatchEvent(new Event("input", { bubbles: true }));
+    return true;
+  });
+  await sleep(600);
+  const renameVal = await page.evaluate(() => document.querySelector('aside li input[type="text"]')?.value || "");
+  row("Layer rename", "name input persists after edit", renamed && renameVal === "Sky", `val=${renameVal}`);
+  const hitL = await findHit("");
+  const hitLi = hitL ? parseInt(hitL.key.split(".")[0]) : -1;
+  const lockRes = await page.evaluate((li) => {
+    const rows = [...document.querySelectorAll("aside li")];
+    const btn = rows[li]?.querySelector('button[aria-label="Lock"]');
+    if (btn) { btn.click(); return true; }
+    return false;
+  }, hitLi);
+  await sleep(400);
+  const cntLocked0 = await artCount3();
+  await page.evaluate(() => { [...document.querySelectorAll("button")].find((x) => (x.getAttribute("title") || "").includes("Magic eraser"))?.click(); });
+  await sleep(250);
+  if (hitL) await page.mouse.click(hitL.x, hitL.y);
+  await sleep(600);
+  const cntLocked1 = await artCount3();
+  await page.evaluate((li) => {
+    const rows = [...document.querySelectorAll("aside li")];
+    rows[li]?.querySelector('button[aria-label="Unlock"]')?.click();
+  }, hitLi);
+  await sleep(300);
+  if (hitL) await page.mouse.click(hitL.x, hitL.y);
+  await sleep(600);
+  const cntUnlocked = await artCount3();
+  row("Layer lock", "locked layer immune to eraser; unlocked editable", lockRes && cntLocked1 === cntLocked0 && cntUnlocked < cntLocked1, `locked ${cntLocked0}->${cntLocked1}, unlocked ->${cntUnlocked}`);
+  const chip0 = await page.evaluate(() => document.querySelectorAll("aside li label")[0]?.style.background || "");
+  await page.evaluate(() => { document.querySelectorAll("aside li")[0]?.querySelector('button[aria-label="move down"]')?.click(); });
+  await sleep(500);
+  const chip0After = await page.evaluate(() => document.querySelectorAll("aside li label")[0]?.style.background || "");
+  row("Layer reorder", "move-down swaps the top row", chip0After !== chip0 && chip0After !== "", `${chip0} -> ${chip0After}`);
+  await setColorInputAt('aside li input[type="color"]', 0, "#00FF00");
+  await sleep(600);
+  const hasGreen = await page.evaluate(() => !!document.querySelector('g[fill="#00FF00"]'));
+  row("Layer recolor", "swatch recolors the whole layer", hasGreen, "");
+
+  // ---------- E. export parts ZIP ----------
+  await freshUpload(`${ROOT}public/samples/logo.png`, "step3 parts trace");
+  await selectToolBtn();
+  await sleep(400);
+  let pHit1 = await findHit("");
+  if (pHit1) await page.mouse.click(pHit1.x, pHit1.y);
+  await sleep(600);
+  if ((await selCount()) === 0) { // one retry (headless timing flake guard)
+    pHit1 = await findHit("");
+    if (pHit1) await page.mouse.click(pHit1.x, pHit1.y);
+    await sleep(600);
+  }
+  const pHit2 = await findHit(pHit1?.key);
+  if (pHit2) { await page.keyboard.down("Shift"); await page.mouse.click(pHit2.x, pHit2.y); await page.keyboard.up("Shift"); }
+  await sleep(600);
+  const selAtExport = await selCount();
+  await clickButtonByText(/^Export$/, true);
+  await sleep(300);
+  await clickButtonByText(/Export selection parts/);
+  const fParts = await waitDownload(".zip", 30000);
+  let partsOk = false, partsInfo = fParts || "no zip";
+  if (fParts) {
+    const listing = execSync(`python3 -c "import zipfile,sys; print(chr(10).join(zipfile.ZipFile(sys.argv[1]).namelist()))" "${DL}/${fParts}"`, { encoding: "utf8" });
+    const svgs = listing.split("\n").filter((n) => n.endsWith(".svg"));
+    partsOk = svgs.length === 2 && svgs.some((n) => n.includes("part-01"));
+    partsInfo = `svgs=${svgs.length} [${listing.split("\n").join("; ").slice(0, 120)}]`;
+  }
+  row("Export selection parts ZIP", "one SVG per selected path (2 parts)", partsOk, `sel=${selAtExport} ${partsInfo}`);
+  await page.keyboard.press("Escape");
+  await sleep(300);
+  const allCount = await artCount3();
+  await clickButtonByText(/Export all parts/);
+  const fAll = await waitDownload(".zip", 30000);
+  let allOk = false, allInfo = fAll || "no zip";
+  if (fAll) {
+    const listing = execSync(`python3 -c "import zipfile,sys; print(chr(10).join(zipfile.ZipFile(sys.argv[1]).namelist()))" "${DL}/${fAll}"`, { encoding: "utf8" });
+    const svgs = listing.split("\n").filter((n) => n.endsWith(".svg"));
+    allOk = svgs.length === allCount;
+    allInfo = `svgs=${svgs.length} vs paths=${allCount}`;
+  }
+  row("Export all parts ZIP", "one SVG per path in the artwork", allOk, allInfo);
+
+  // ---------- F. enclosed gap end-to-end ----------
+  const GAPF = [232 / 600, 340 / 700], TORF = [300 / 600, 350 / 700];
+  const sampleGapPng = async () => {
+    await clickButtonByText(/Download PNG/);
+    const f = await waitDownload(".png", 30000);
+    if (!f) return null;
+    const b64 = readFileSync(`${DL}/${f}`).toString("base64");
+    return sampleImageAlphas(b64, [GAPF, TORF]);
+  };
+  await freshUpload(`${ROOT}public/samples/gap-silhouette.png`, "gap bw trace");
+  await clickButtonByText(/Black & White/);
+  await waitTraced("gap bw retrace");
+  await clickButtonByText(/^Export$/, true);
+  await sleep(300);
+  const gapBw = await sampleGapPng();
+  row("Gap see-through (B&W PNG)", "enclosed gap alpha=0, torso opaque", !!gapBw && gapBw[0] < 10 && gapBw[1] > 245, gapBw ? `gap=${gapBw[0]} torso=${gapBw[1]}` : "no png");
+  await clickButtonByText(/Download SVG/);
+  const fGapSvg = await waitDownload(".svg", 20000);
+  let gapSvgOk = false, gapSvgInfo = fGapSvg || "no svg";
+  if (fGapSvg) {
+    const b64 = readFileSync(`${DL}/${fGapSvg}`).toString("base64");
+    const al = await sampleImageAlphas(b64, [GAPF, TORF], "image/svg+xml");
+    gapSvgOk = al[0] < 10 && al[1] > 245;
+    gapSvgInfo = `gap=${al[0]} torso=${al[1]}`;
+  }
+  row("Gap see-through (SVG)", "enclosed gap transparent in exported SVG", gapSvgOk, gapSvgInfo);
+  await clickButtonByText(/Download EPS/);
+  const fGapEps = await waitDownload(".eps", 20000);
+  let epsOk = false, epsInfo = fGapEps || "no eps";
+  if (fGapEps) {
+    const txt = readFileSync(`${DL}/${fGapEps}`, "utf8");
+    epsOk = /0 0 0 setrgbcolor/.test(txt) && !/1 1 1 setrgbcolor/.test(txt);
+    epsInfo = epsOk ? "single black fill, no white fill block" : "unexpected white/black fill";
+  }
+  row("Gap see-through (EPS)", "no white fill can paint the gap", epsOk, epsInfo);
+  // color trace punch
+  await clickButtonByText(/^Image Trace$/, true);
+  await sleep(300);
+  await clickButtonByText(/Logo \/ flat art/);
+  await waitTraced("gap color retrace");
+  await clickButtonByText(/^Export$/, true);
+  await sleep(300);
+  const gapCol = await sampleGapPng();
+  row("Gap punched hole (color PNG)", "Logo-preset trace: gap alpha=0 (hole, not white)", !!gapCol && gapCol[0] < 10 && gapCol[1] > 245, gapCol ? `gap=${gapCol[0]} torso=${gapCol[1]}` : "no png");
+  // keep-white option
+  await clickButtonByText(/^Image Trace$/, true);
+  await sleep(300);
+  const kwState0 = await switchState("Keep white shapes");
+  if (kwState0 !== "true") await flipSwitch3("Keep white shapes");
+  await waitTraced("keepwhite retrace");
+  await clickButtonByText(/^Export$/, true);
+  await sleep(300);
+  const gapKw = await sampleGapPng();
+  row("Keep white option", "ON: enclosed gap becomes opaque white again", !!gapKw && gapKw[0] > 245 && gapKw[1] > 245, gapKw ? `gap=${gapKw[0]} torso=${gapKw[1]}` : "no png");
+  await clickButtonByText(/^Image Trace$/, true);
+  await sleep(300);
+  await flipSwitch3("Keep white shapes");
+  await waitTraced("keepwhite off retrace");
+
+  // ---------- G. eraser leaves transparency ----------
+  await freshUpload(`${ROOT}public/samples/logo.png`, "eraser trace");
+  if ((await switchState("Remove background")) === "true") { await flipSwitch3("Remove background"); await waitTraced("eraser bg-off retrace"); }
+  const eHit = await findHit("");
+  const eSvg = eHit ? await page.evaluate((cx, cy) => {
+    const svg = [...document.querySelectorAll("svg")].find((s2) => { const v = s2.getAttribute("viewBox"); return v && parseFloat(v.split(" ")[2]) > 50; });
+    const q = new DOMPoint(cx, cy).matrixTransform(svg.getScreenCTM().inverse());
+    // q is in trace-space user units; the checkerboard rect (direct child)
+    // spans exactly 0..iw x 0..ih of trace space.
+    const rect = svg.querySelector(":scope > rect");
+    const iw = parseFloat(rect.getAttribute("width")), ih = parseFloat(rect.getAttribute("height"));
+    return { fx: q.x / iw, fy: q.y / ih };
+  }, eHit.x, eHit.y) : null;
+  const eBefore = await waitStableCount();
+  // Proof of "leaves transparency, never reveals underneath": export with
+  // transparent OFF (background included). Control PNG first (point opaque,
+  // bg paints under the clicked shape), then erase and re-export: if erase
+  // only removed the clicked path, the bg beneath would still paint opaque.
+  if ((await switchState("Transparent background")) === "true") await flipSwitch3("Transparent background");
+  await sleep(300);
+  await clickButtonByText(/^Export$/, true);
+  await sleep(300);
+  await clickButtonByText(/Download PNG/);
+  const fECtrl = await waitDownload(".png", 30000);
+  let ctrlAlpha = -1;
+  if (fECtrl && eSvg) {
+    const b64c = readFileSync(`${DL}/${fECtrl}`).toString("base64");
+    ctrlAlpha = (await sampleImageAlphas(b64c, [[eSvg.fx, eSvg.fy]]))[0];
+  }
+  await page.evaluate(() => { [...document.querySelectorAll("button")].find((x) => (x.getAttribute("title") || "").includes("Magic eraser"))?.click(); });
+  await sleep(250);
+  if (eHit) await page.mouse.click(eHit.x, eHit.y);
+  await sleep(700);
+  const eAfter = await artCount3();
+  await clickButtonByText(/^Export$/, true);
+  await sleep(300);
+  await clickButtonByText(/Download PNG/);
+  const fEPng = await waitDownload(".png", 30000);
+  let eOk = false, eInfo = fEPng || "no png";
+  if (fEPng && eSvg) {
+    const b64 = readFileSync(`${DL}/${fEPng}`).toString("base64");
+    const al = await sampleImageAlphas(b64, [[eSvg.fx, eSvg.fy]]);
+    eOk = ctrlAlpha > 245 && al[0] < 10 && eBefore - eAfter >= 1;
+    eInfo = `control=${ctrlAlpha} erased=${al[0]} rendered ${eBefore}->${eAfter}`;
+  }
+  row("Eraser leaves transparency", "control opaque -> erased transparent with bg exported (no reveal)", eOk, eInfo);
+  if ((await switchState("Transparent background")) !== "true") await flipSwitch3("Transparent background");
 }
 
 /* ================= Mobile 360 phase ================= */

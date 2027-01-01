@@ -15,6 +15,9 @@ export interface TraceSettings {
   speckle: number;
   /** Flood-fill the corner color to transparent before tracing. */
   removeBackground: boolean;
+  /** Keep enclosed white areas as white shapes. When false (default),
+   *  enclosed near-white regions become real holes (see-through). */
+  keepWhite: boolean;
   artboard: ArtboardSize;
 }
 
@@ -23,7 +26,13 @@ export interface ColorLayer {
   /** All path `d` strings of this color, in stacking order. */
   paths: string[];
   visible: boolean;
+  /** User-given layer name (defaults to the hex color). */
+  name?: string;
+  /** Locked layers cannot be edited (select/erase/knife/move skip them). */
+  locked?: boolean;
 }
+
+export interface PathMeta { group: string | null }
 
 export interface TraceResult {
   width: number;
@@ -46,6 +55,10 @@ export interface QueueItem {
   result?: TraceResult;
   /** RGBA source kept only while dirty so re-tracing stays instant. */
   rgba?: { data: ArrayBuffer; width: number; height: number };
+  /** Per-path metadata aligned with result.layers[].paths[][]. */
+  pathMeta?: PathMeta[][];
+  /** Group id -> display name. */
+  groupNames?: Record<string, string>;
   projectName: string;
 }
 

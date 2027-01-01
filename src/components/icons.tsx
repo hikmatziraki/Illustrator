@@ -107,3 +107,45 @@ export const IconSparkles = ({ size }: { size?: number }) => (
     <path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15zM5 16l.6 1.6L7 18l-1.4.5L5 20l-.6-1.5L3 18l1.4-.4L5 16z" />
   </Svg>
 );
+
+export const IconKnife = ({ size }: { size?: number }) => (
+  <Svg size={size}>
+    <path d="M4 20L14.5 9.5c.8-.8 2-.8 2.9.1l1.1 1.1c.9.9.9 2.1.1 2.9L8 24" transform="translate(-1.5 -3.5) scale(0.92)" />
+    <path d="M3 21l3-1-1-3-2 4z" />
+    <path d="M14 3c2 1 4 3 5 5-2 0-4-.6-5.6-2L14 3z" />
+  </Svg>
+);
+export const IconLasso = ({ size }: { size?: number }) => (
+  <Svg size={size}>
+    <path d="M12 3a7 7 0 107 7" />
+    <path d="M19 3v4h-4" />
+    <path d="M9 21c2.5-.5 3-1.5 3-3" />
+  </Svg>
+);
+export const IconLock = ({ size }: { size?: number }) => (
+  <Svg size={size}>
+    <rect x="5" y="11" width="14" height="9" rx="2" />
+    <path d="M8 11V8a4 4 0 018 0v3" />
+    <path d="M12 15v2" />
+  </Svg>
+);
+export const IconUnlock = ({ size }: { size?: number }) => (
+  <Svg size={size}>
+    <rect x="5" y="11" width="14" height="9" rx="2" />
+    <path d="M8 11V8a4 4 0 017.5-2" />
+    <path d="M12 15v2" />
+  </Svg>
+);
+export const IconSplit = ({ size }: { size?: number }) => (
+  <Svg size={size}>
+    <rect x="3" y="7" width="7" height="10" rx="1.5" />
+    <rect x="14" y="7" width="7" height="10" rx="1.5" />
+    <path d="M12 4v2M12 18v2" />
+  </Svg>
+);
+export const IconChevronUp = ({ size }: { size?: number }) => (
+  <Svg size={size}><path d="M6 14l6-6 6 6" /></Svg>
+);
+export const IconChevronDown = ({ size }: { size?: number }) => (
+  <Svg size={size}><path d="M6 10l6 6 6-6" /></Svg>
+);

@@ -44,6 +44,12 @@ const en = {
   aiRemoveBg: "AI background removal",
   aiBusy: "AI segmenting…",
   aiNote: "For photos: MediaPipe selfie segmentation (Apache-2.0), in your browser.",
+  keepWhite: "Keep white shapes",
+  keepWhiteHint: "Off: enclosed whites become see-through holes.",
+  group: "Group", ungroup: "Ungroup", separateObjects: "Separate objects",
+  knife: "Knife", lasso: "Lasso", lock: "Lock", unlock: "Unlock",
+  exportParts: "Export all parts (ZIP)", exportSelectionParts: "Export selection parts (ZIP)",
+  selectedN: "selected", applyColor: "Apply color", layerName: "Layer name",
 } as const;
 
 export type Dict = typeof en;
@@ -91,6 +97,12 @@ const fa: Record<keyof typeof en, string> = {
   aiRemoveBg: "حذف پس‌زمینه با هوش مصنوعی",
   aiBusy: "در حال جداسازی با هوش مصنوعی…",
   aiNote: "برای عکس‌ها: جداسازی MediaPipe (Apache-2.0)، در مرورگر شما.",
+  keepWhite: "حفظ اشکال سفید",
+  keepWhiteHint: "خاموش: قسمت‌های سفید محصور به سوراخ شفاف تبدیل می‌شوند.",
+  group: "گروه", ungroup: "جداکردن گروه", separateObjects: "جداکردن اشیا",
+  knife: "چاقوی برش", lasso: "ابزار انتخاب آزاد", lock: "قفل", unlock: "بازکردن قفل",
+  exportParts: "خروجی همه قسمت‌ها (ZIP)", exportSelectionParts: "خروجی قسمت‌های انتخاب‌شده (ZIP)",
+  selectedN: "انتخاب‌شده", applyColor: "اعمال رنگ", layerName: "نام لایه",
 };
 
 export const dictionaries: Record<Lang, Dict> = { en, fa: fa as unknown as typeof en };

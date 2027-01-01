@@ -8,7 +8,7 @@
  */
 import { initVtracer, vectorize_rgba } from "../lib/vtracer/vtracer_wasm.mjs";
 import { toVtracerOptions } from "../lib/presets";
-import { parseSvgToLayers, layerPathCount, countAnchors } from "../lib/svg";
+import { parseSvgToLayers, layerPathCount, countAnchors, punchWhiteHoles } from "../lib/svg";
 import type { TraceSettings, WorkerOut } from "../lib/types";
 
 const ctx = self as unknown as DedicatedWorkerGlobalScope;
@@ -144,7 +144,9 @@ ctx.onmessage = async (ev: MessageEvent<TraceMsg>) => {
 
     const svg = vectorize_rgba(pixels as unknown as Uint8Array, w, h, toVtracerOptions(msg.settings));
     const parsed = parseSvgToLayers(svg);
-    const layers = parsed.layers;
+    // Enclosed whites become real holes (see-through) unless the user
+    // asked to keep white shapes.
+    const layers = msg.settings.keepWhite ? parsed.layers : punchWhiteHoles(parsed.layers);
     ctx.postMessage({
       type: "done",
       id: msg.id,

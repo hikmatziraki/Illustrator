@@ -3,7 +3,7 @@ import type { Dict } from "../lib/i18n";
 import type { Lang } from "../lib/i18n";
 import {
   LogoMark, IconSelect, IconHand, IconZoom, IconCompare, IconOutline,
-  IconOpen, IconSun, IconMoon, IconDownload, IconUndo, IconRedo, IconEraser, IconImage,
+  IconOpen, IconSun, IconMoon, IconDownload, IconUndo, IconRedo, IconEraser, IconImage, IconKnife, IconLasso,
   IconFit, IconArchive, IconX, IconUpload, IconTrash,
 } from "./icons";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -116,7 +116,7 @@ export function TopBar(p: TopBarProps) {
 }
 
 /* ------------------------------------------------ Toolbar ------------------------------------------------ */
-export type Tool = "select" | "hand" | "zoom" | "eraser";
+export type Tool = "select" | "hand" | "zoom" | "eraser" | "knife" | "lasso";
 interface ToolbarProps {
   t: Dict;
   tool: Tool;
@@ -141,6 +141,8 @@ export function Toolbar(p: ToolbarProps) {
       <button className={`${btn} vs-tool`} data-active={p.tool === "zoom"} onClick={() => p.setTool("zoom")} title={`${p.t.zoomTool} (Z)`} aria-pressed={p.tool === "zoom"}><IconZoom /></button>
       <button className={`${btn} vs-tool`} data-active={p.compare} onClick={p.toggleCompare} title={`${p.t.beforeAfter} (B)`} aria-pressed={p.compare}><IconCompare /></button>
       <button className={`${btn} vs-tool`} data-active={p.tool === "eraser"} onClick={() => p.setTool("eraser")} title={`${p.t.magicEraser} (E)`} aria-pressed={p.tool === "eraser"}><IconEraser /></button>
+      <button className={`${btn} vs-tool`} data-active={p.tool === "knife"} onClick={() => p.setTool("knife")} title={`${p.t.knife} (K)`} aria-pressed={p.tool === "knife"}><IconKnife /></button>
+      <button className={`${btn} vs-tool`} data-active={p.tool === "lasso"} onClick={() => p.setTool("lasso")} title={`${p.t.lasso} (L)`} aria-pressed={p.tool === "lasso"}><IconLasso /></button>
       <button className={`${btn} vs-tool`} data-active={p.outline} onClick={p.toggleOutline} title={p.t.outline} aria-pressed={p.outline}><IconOutline /></button>
       <button className={`${btn} vs-tool`} onClick={p.onFit} title={p.t.fit}><IconFit /></button>
     </nav>
