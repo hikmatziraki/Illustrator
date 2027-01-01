@@ -259,19 +259,15 @@ const pencilIdx = await page.evaluate(() => {
 
 /* ---- direct selection: drag an anchor ---- */
 await page.keyboard.press("a"); await sleep(300);
-const anchorInfo = await page.evaluate(() => {
+const anchorInfo = await page.evaluate((pencilIndex) => {
   const ps = [...document.querySelectorAll("svg path[data-layer]")];
-  const anchorsOf = (d) => [...d.matchAll(/[MLC]\s?([-\d.]+)[ ,]([-\d.]+)/g)].map((m) => ({ x: +m[1], y: +m[2] }));
-  const all = ps.flatMap((p) => anchorsOf(p.getAttribute("d") || ""));
-  for (let i = 0; i < ps.length; i++) {
-    const a = anchorsOf(ps[i].getAttribute("d") || "");
-    if (!a.length) continue;
-    const p0 = a[0];
-    const isolated = all.every((q) => Math.hypot(q.x - p0.x, q.y - p0.y) > 28 || (q.x === p0.x && q.y === p0.y));
-    if (isolated) return { idx: i, pt: p0 };
-  }
-  return null;
-});
+  const path = ps[pencilIndex];
+  if (!path) return null;
+  // The pencil is a newly inserted, unhandled path. Start at its M anchor;
+  // tracing-background edges can otherwise land beneath the floating UI.
+  const m = (path.getAttribute("d") || "").match(/^M\s*([-\d.]+)[ ,]([-\d.]+)/);
+  return m ? { idx: pencilIndex, pt: { x: +m[1], y: +m[2] } } : null;
+}, pencilIdx.idx);
 let directOk = false;
 if (anchorInfo) {
   const g = await geom();
@@ -459,6 +455,8 @@ if (pencilPt && pencilPt.cmds > 8) {
 await clickText(/^File$/i, true);
 await sleep(350);
 await clickText(/^New$/i, true);
+await sleep(250);
+await clickText(/^Create document$/i, true);
 await sleep(700);
 await page.keyboard.press("m"); await sleep(300);
 const bb0 = await svgPaths();

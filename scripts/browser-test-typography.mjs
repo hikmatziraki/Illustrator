@@ -86,7 +86,8 @@ try {
   await page.goto(BASE, { waitUntil: "networkidle0", timeout: 60000 });
   await sleep(700);
   await clickText("^File$", true); await sleep(200);
-  await clickText("^New$", true); await sleep(600);
+  await clickText("^New$", true); await sleep(250);
+  await clickText("^Create document$", true); await sleep(600);
   row("Typography destination opens", await openPanel("Typography"));
   await page.waitForFunction(() => {
     const button = document.querySelector('button[aria-label="Add text to artboard"]');
@@ -188,7 +189,7 @@ try {
     try { nativeDoc = JSON.parse(readFileSync(`${downloadDir}/${nativeName}`, "utf8")); } catch { nativeDoc = null; }
   }
   const nativeText = nativeDoc?.layers?.flatMap((layer) => layer.paths).find((path) => path.text)?.text;
-  row("Native project saves versioned text metadata", nativeDoc?.schemaVersion === 2 && nativeText?.content === "Hello edited", nativeName || "no project");
+  row("Native project saves versioned text metadata", nativeDoc?.schemaVersion === 3 && nativeText?.content === "Hello edited", nativeName || "no project");
   if (nativeDoc) {
     const reopened = { ...nativeDoc, id: "typography-reopened", title: "Typography reopened" };
     const reopenedPath = `${downloadDir}/reopened.vstudio.json`;

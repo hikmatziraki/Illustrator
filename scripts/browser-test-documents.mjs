@@ -32,7 +32,8 @@ async function clickText(source, exact = false) {
 }
 async function newDoc() {
   await clickText("^File$", true); await sleep(150);
-  await clickText("^New$", true); await sleep(450);
+  await clickText("^New$", true); await sleep(250);
+  await clickText("^Create document$", true); await sleep(450);
 }
 async function geom() {
   return page.evaluate(() => {

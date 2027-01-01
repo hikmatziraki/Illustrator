@@ -7,13 +7,15 @@ import Artboard, { type ArtboardHandle } from "../src/components/Artboard";
 import { TracePanel, LayersPanel, ExportPanel, QueueBar, PropertiesPanel, AlignPanel, ArtboardsPanel, HistoryPanel } from "../src/components/panels";
 import { AppearancePanel } from "../src/components/appearance-panels";
 import { TypographyPanel } from "../src/components/typography-panel";
+import { DocumentSetupDialog, type DocumentSetupConfig } from "../src/components/document-setup";
 import {
   ContextBar, DocumentTabs, ToolRail, PanelRail, MobileHeader, MobileMenu,
 } from "../src/components/workspace";
 import { IconPanels, IconX } from "../src/components/icons";
 import { dictionaries, isRtl, type Lang } from "../src/lib/i18n";
-import { PRESET_DEFAULTS, artboardLongSide } from "../src/lib/presets";
-import { buildSvg, countAnchors, splitSubpaths, translatePathD, slicePathByLine, pathContainsPoint, pathBBox, isBackgroundLayer, backgroundPathKeys, normalizeColor, reverseSubpathD } from "../src/lib/svg";
+import { artboardLongSide, defaultTraceSettings, normalizeTraceSettings } from "../src/lib/presets";
+import { computeImagePlacement } from "../src/lib/trace";
+import { buildSvg, artboardBackgroundLayer, countAnchors, splitSubpaths, translatePathD, slicePathByLine, pathContainsPoint, pathBBox, isBackgroundLayer, backgroundPathKeys, normalizeColor, reverseSubpathD } from "../src/lib/svg";
 import type { SelfieSegmentation as SelfieSegmentationCtor } from "@mediapipe/selfie_segmentation";
 import {
   docFromResult, blankDoc, docToView, cloneDoc, serializeDoc, parseDoc, docPathCount,
@@ -23,8 +25,8 @@ import {
   deleteArtboard, addGuide, moveGuide, deleteGuide, findPath, presetSizePx,
   ARTBOARD_PRESETS, addLayer, deleteLayer, duplicateLayer,
   updatePathStyles, replacePathD, replacePathGeometry, insertPath, setTextStyle, updateTextStyle, buildIsolatedDoc, commitIsolatedDoc,
-  createGradient, updateGradient, applyGradient,
-  type Doc, type DocArtboard, type DocPath, type GroupNode, type AlignMode, type ArrangeMode, type DrawStyle, type PathStylePatch, type GradientDraft,
+  createGradient, updateGradient, applyGradient, updateSourceImagePlacement,
+  type Doc, type DocArtboard, type DocPath, type GroupNode, type AlignMode, type ArrangeMode, type DrawStyle, type PathStylePatch, type GradientDraft, type SourceImagePlacement,
 } from "../src/lib/doc";
 import {
   rotateMatrix, scaleMatrix, translateMatrix, simplifyAnchorsD, straightenD, anchorList,
@@ -77,16 +79,21 @@ function storedObject<T extends object>(key: string, fallback: T): T {
   try { return { ...fallback, ...JSON.parse(raw) }; } catch { return fallback; }
 }
 
-async function decodeToRgba(file: File): Promise<{ data: ArrayBuffer; width: number; height: number }> {
+async function decodeToRgba(file: File): Promise<{
+  data: ArrayBuffer; width: number; height: number; sourceWidth: number; sourceHeight: number;
+}> {
   const bitmap = await createImageBitmap(file);
   if (!bitmap.width || !bitmap.height || bitmap.width * bitmap.height > MAX_SOURCE_PIXELS) {
     bitmap.close?.();
     throw new Error(`Image dimensions exceed the ${MAX_SOURCE_PIXELS / (1024 * 1024)} MP decode budget.`);
   }
-  const longest = Math.max(bitmap.width, bitmap.height);
+  const sourceWidth = bitmap.width, sourceHeight = bitmap.height;
+  // Keep native dimensions for placement. Very large files are decoded at a
+  // bounded resolution, while the original File remains available for preview.
+  const longest = Math.max(sourceWidth, sourceHeight);
   const scale = longest > 4096 ? 4096 / longest : 1;
-  const w = Math.max(1, Math.round(bitmap.width * scale));
-  const h = Math.max(1, Math.round(bitmap.height * scale));
+  const w = Math.max(1, Math.round(sourceWidth * scale));
+  const h = Math.max(1, Math.round(sourceHeight * scale));
   const canvas = document.createElement("canvas");
   canvas.width = w; canvas.height = h;
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
@@ -94,7 +101,7 @@ async function decodeToRgba(file: File): Promise<{ data: ArrayBuffer; width: num
   ctx.drawImage(bitmap, 0, 0, w, h);
   bitmap.close?.();
   const img = ctx.getImageData(0, 0, w, h);
-  return { data: img.data.buffer.slice(0) as ArrayBuffer, width: w, height: h };
+  return { data: img.data.buffer.slice(0) as ArrayBuffer, width: w, height: h, sourceWidth, sourceHeight };
 }
 
 export default function StudioPage() {
@@ -104,7 +111,7 @@ export default function StudioPage() {
   });
   const t = dictionaries[lang];
   const [theme, setTheme] = useState<"dark" | "light">(() => storedString("vs-theme") === "light" ? "light" : "dark");
-  const [settings, setSettings] = useState<TraceSettings>(PRESET_DEFAULTS.logo);
+  const [settings, setSettings] = useState<TraceSettings>(() => defaultTraceSettings("balanced"));
   const [items, setItems] = useState<QueueItem[]>([]);
   const [activeId, setActiveId] = useState<string | undefined>();
   const [tool, setTool] = useState<Tool>("select");
@@ -121,12 +128,13 @@ export default function StudioPage() {
   const [mobileMenu, setMobileMenu] = useState(false);
   const [dockHidden, setDockHidden] = useState(false);
   const [helpDialog, setHelpDialog] = useState<"shortcuts" | "about" | null>(null);
+  const [newDocumentOpen, setNewDocumentOpen] = useState(false);
   const [mobilePanels, setMobilePanels] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState("");
   const [projectName, setProjectName] = useState("");
-  const [exportTransparent, setExportTransparent] = useState(true);
+  const [exportTransparent, setExportTransparent] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const tRef = useRef(t);
@@ -191,6 +199,7 @@ export default function StudioPage() {
   const active: QueueItem | undefined = items.find((i) => i.id === activeId) ?? items[items.length - 1];
   const tracing = active?.status === "tracing" || busy;
   const canExport = !!active?.result;
+  const transparentExport = exportTransparent;
   const epsCompatibilityNotes: string[] = [];
   if ((active?.doc?.gradients?.length ?? 0) > 0) epsCompatibilityNotes.push("gradients are not preserved");
   if ((active?.doc?.masks?.length ?? 0) > 0) epsCompatibilityNotes.push("masks are not preserved");
@@ -334,7 +343,12 @@ export default function StudioPage() {
         if (cancelled) return;
         if (issues.length) showToast(recoveryText(issues));
         const sv = meta.get("settings") as TraceSettings | undefined;
-        if (sv && typeof sv === "object" && "preset" in sv) { setSettings(sv); settingsRef.current = sv; }
+        if (sv && typeof sv === "object" && "preset" in sv) {
+          const restoredSettings = normalizeTraceSettings(sv);
+          setSettings(restoredSettings); settingsRef.current = restoredSettings;
+          setExportTransparent(restoredSettings.backgroundMode === "remove"
+            || restoredSettings.backgroundMode === "custom" && restoredSettings.customBackground === "transparent");
+        }
         if (!docs.length) return;
         const restored: QueueItem[] = [];
         for (const { record, file } of docs) {
@@ -347,7 +361,9 @@ export default function StudioPage() {
             id: doc.id,
             file: file ?? new File([], record.fileName || "image.png", { type: "image/png" }),
             objectUrl: file ? URL.createObjectURL(file) : "",
-            name: record.fileName || doc.title, width: doc.width, height: doc.height,
+            name: record.fileName || doc.title,
+            width: doc.sourceImage?.sourceWidth ?? doc.width,
+            height: doc.sourceImage?.sourceHeight ?? doc.height,
             status: "done", projectName: doc.title, doc,
             result: { width: doc.width, height: doc.height, ms: 0, layers: [], pathCount: 0, anchorCount: 0 },
             pathMeta: [], groupNames: {},
@@ -413,6 +429,17 @@ export default function StudioPage() {
     return workerRef.current;
   }, [showToast]);
 
+  useEffect(() => () => {
+    workerRef.current?.terminate();
+    workerRef.current = null;
+    const error = new Error("Trace cancelled");
+    for (const [id, pending] of [...pendingRef.current.entries()]) {
+      pendingRef.current.delete(id);
+      pending.reject(error);
+    }
+    for (const item of itemsRef.current) if (item.objectUrl) URL.revokeObjectURL(item.objectUrl);
+  }, []);
+
   const traceItem = useCallback(async (item: QueueItem, s: TraceSettings): Promise<QueueItem> => {
     const version = (traceVersionRef.current.get(item.id) ?? 0) + 1;
     traceVersionRef.current.set(item.id, version);
@@ -424,8 +451,14 @@ export default function StudioPage() {
     try {
     let srcItem = item;
     if (!srcItem.rgba && srcItem.file) {
-      try { srcItem = { ...srcItem, rgba: await decodeToRgba(srcItem.file) }; }
-      catch (error) {
+      try {
+        const decoded = await decodeToRgba(srcItem.file);
+        srcItem = {
+          ...srcItem,
+          rgba: { data: decoded.data, width: decoded.width, height: decoded.height },
+          width: decoded.sourceWidth, height: decoded.sourceHeight,
+        };
+      } catch (error) {
         if (isCurrent()) showToast(`Could not read ${item.name}: ${error instanceof Error ? error.message : String(error)}`);
         return item;
       }
@@ -433,7 +466,8 @@ export default function StudioPage() {
     if (!isCurrent()) return item;
     item = srcItem;
     if (!item.rgba) return item;
-    updateItems((prev) => prev.map((i) => (i.id === item.id ? { ...i, status: "tracing" as const, error: undefined, progress: { phase: "preprocess", value: 0 } } : i)));
+    const originalRgba = item.originalRgba ?? item.rgba;
+    updateItems((prev) => prev.map((i) => (i.id === item.id ? { ...i, status: "tracing" as const, error: undefined, originalRgba, progress: { phase: "preprocess", value: 0 } } : i)));
     const id = uid();
     let worker: Worker;
     try { worker = getWorker(); } catch (error) {
@@ -443,17 +477,26 @@ export default function StudioPage() {
       return { ...item, status: "error", error: message };
     }
     const copy = item.rgba.data.slice(0);
+    const sourceImage = item.doc?.sourceImage;
+    const placement = sourceImage ? {
+      x: sourceImage.x, y: sourceImage.y, width: sourceImage.width, height: sourceImage.height,
+    } : undefined;
+    const artboard = item.doc ? activeArtboard(item.doc) : undefined;
+    const canvas = sourceImage && artboard ? { width: artboard.w, height: artboard.h } : undefined;
     const done = new Promise<WorkerOut>((resolve, reject) => pendingRef.current.set(id, {
       itemId: item.id,
       resolve, reject,
       onProgress: (progress) => {
         if (!isCurrent()) return;
-        updateItems((prev) => prev.map((i) => i.id === item.id ? { ...i, progress: { phase: progress.phase, value: progress.value } } : i));
+        updateItems((prev) => prev.map((i) => i.id === item.id ? { ...i, progress: { ...progress, elapsedMs: progress.elapsedMs } } : i));
       },
     }));
     try {
       worker.postMessage(
-        { type: "trace", id, rgba: copy, width: item.rgba.width, height: item.rgba.height, settings: s },
+        {
+          type: "trace", id, rgba: copy, width: item.rgba.width, height: item.rgba.height,
+          sourceWidth: item.width, sourceHeight: item.height, settings: s, placement, canvas,
+        },
         [copy],
       );
       const out = await done;
@@ -462,8 +505,11 @@ export default function StudioPage() {
       traceSuppressedRef.current.delete(item.id);
       let updated: QueueItem;
       if (out.type === "done") {
-        const doc = docFromResult(item.id, item.projectName || item.name, out.result, item.doc ?? null);
-        updated = { ...withDoc(item, doc), status: "done", error: undefined, progress: undefined };
+        const doc = docFromResult(item.id, item.projectName || item.name, out.result, item.doc ?? null,
+          item.doc?.units, { preserveArtboard: !!item.doc?.sourceImage });
+        const backgroundRemoved = s.backgroundMode === "remove"
+          || s.backgroundMode === "custom" && s.customBackground !== "original";
+        updated = { ...withDoc(item, doc), status: "done", error: undefined, originalRgba, backgroundRemoved, progress: undefined };
         updated.result = { ...out.result, layers: updated.result!.layers, pathCount: updated.result!.pathCount, anchorCount: updated.result!.anchorCount };
       } else {
         updated = { ...item, status: "error", error: out.message, progress: undefined };
@@ -487,35 +533,41 @@ export default function StudioPage() {
   }, [getWorker, showToast, updateItems]);
 
   const cancelTrace = useCallback((itemId?: string, preserveTracedSettings = false) => {
+    const pendingEntries = [...pendingRef.current.entries()];
     const targetIds = new Set(itemId
       ? [itemId]
       : [
           ...itemsRef.current.filter((item) => item.status === "tracing").map((item) => item.id),
-          ...[...pendingRef.current.values()].map((pending) => pending.itemId),
+          ...pendingEntries.map(([, pending]) => pending.itemId),
         ]);
-    for (const id of targetIds) {
+    const affectedIds = new Set(targetIds);
+    const invalidate = (id: string) => {
       traceVersionRef.current.set(id, (traceVersionRef.current.get(id) ?? 0) + 1);
       tracePendingRef.current.delete(id);
       if (!preserveTracedSettings) tracedSettingsRef.current.delete(id);
       traceSuppressedRef.current.add(id);
-    }
+    };
+    targetIds.forEach(invalidate);
+
     const worker = workerRef.current;
     const error = new Error("Trace cancelled");
-    for (const [id, pend] of [...pendingRef.current.entries()]) {
-      if (!targetIds.has(pend.itemId)) continue;
-      if (worker) {
-        try { worker.postMessage({ type: "cancel", id }); } catch { /* worker is already gone */ }
-      }
-      pendingRef.current.delete(id);
-      pend.reject(error);
-    }
-    // A single-item cancellation leaves other requests running. Cancel-all
-    // terminates the worker so a synchronous WASM trace cannot keep running.
-    if (!itemId && worker) {
+    // WASM cannot be interrupted while vectorize_rgba is synchronous. Stop the
+    // worker for an active cancellation and settle every pending promise; a
+    // new trace will lazily create a clean worker afterward.
+    const stopWorker = worker && pendingEntries.some(([, pending]) => targetIds.has(pending.itemId));
+    if (stopWorker) {
       worker.terminate();
-      workerRef.current = null;
+      if (workerRef.current === worker) workerRef.current = null;
     }
-    updateItems((prev) => prev.map((item) => targetIds.has(item.id) && item.status === "tracing"
+    for (const [id, pending] of pendingEntries) {
+      const affected = stopWorker || targetIds.has(pending.itemId);
+      if (!affected) continue;
+      pendingRef.current.delete(id);
+      affectedIds.add(pending.itemId);
+      invalidate(pending.itemId);
+      pending.reject(error);
+    }
+    updateItems((prev) => prev.map((item) => affectedIds.has(item.id) && item.status === "tracing"
       ? { ...item, status: "idle", progress: undefined }
       : item));
   }, [updateItems]);
@@ -550,12 +602,14 @@ export default function StudioPage() {
     updateActiveId(id);
   }, [cancelTrace, history, updateActiveId, updateItems]);
 
-  const newBlankDoc = useCallback(() => {
+  const createBlankDocument = useCallback((config?: DocumentSetupConfig) => {
     const id = uid();
-    const doc = blankDoc(id, tRef.current.untitled);
+    const doc = blankDoc(id, config?.title || tRef.current.untitled,
+      config?.widthPx ?? 800, config?.heightPx ?? 600, config?.units ?? "px");
+    if (config?.background) doc.artboards[0].background = { ...config.background };
     const item: QueueItem = {
       id, file: new File([], "untitled.png", { type: "image/png" }), objectUrl: "",
-      name: tRef.current.untitled, width: doc.width, height: doc.height,
+      name: doc.title, width: doc.width, height: doc.height,
       status: "done", projectName: doc.title, doc,
       result: { width: doc.width, height: doc.height, ms: 0, layers: [], pathCount: 0, anchorCount: 0 },
       pathMeta: [], groupNames: {},
@@ -565,6 +619,10 @@ export default function StudioPage() {
     history.setCurrent(id, historyState(item, doc, new Set()));
     setHistTick((value) => value + 1);
   }, [activateDocument, historyState, history, updateItems]);
+  const confirmNewDocument = (config: DocumentSetupConfig) => {
+    createBlankDocument(config);
+    setNewDocumentOpen(false);
+  };
 
   /* ---------- file intake ---------- */
   const addFiles = useCallback(async (files: FileList | File[]) => {
@@ -576,23 +634,49 @@ export default function StudioPage() {
     const ok = list.filter((f) => f.size <= MAX_BYTES);
     if (!ok.length) return;
 
+    const current = itemsRef.current.find((item) => item.id === activeIdRef.current) ?? itemsRef.current[itemsRef.current.length - 1];
+    const blank = current?.doc && !current.doc.sourceImage && docPathCount(current.doc) === 0 ? current : null;
     const created: QueueItem[] = [];
+    const replacements = new Map<string, QueueItem>();
     for (const f of ok) {
       try {
-        const rgba = await decodeToRgba(f);
-        created.push({
-          id: uid(), file: f, objectUrl: URL.createObjectURL(f),
-          name: f.name, width: rgba.width, height: rgba.height,
-          status: "idle", rgba, projectName: sanitizeName(f.name),
-        });
+        const decoded = await decodeToRgba(f);
+        const rgba = { data: decoded.data, width: decoded.width, height: decoded.height };
+        const nativeWidth = decoded.sourceWidth, nativeHeight = decoded.sourceHeight;
+        if (blank && created.length === 0) {
+          const doc = cloneDoc(blank.doc!);
+          const artboard = activeArtboard(doc);
+          doc.sourceImage = computeImagePlacement(nativeWidth, nativeHeight, artboard, "fit");
+          doc.width = artboard.w; doc.height = artboard.h;
+          const item: QueueItem = {
+            ...blank, id: blank.id, file: f, objectUrl: URL.createObjectURL(f), name: f.name,
+            width: nativeWidth, height: nativeHeight, status: "idle", rgba, doc,
+            projectName: doc.title, result: undefined, pathMeta: [], groupNames: {},
+          };
+          replacements.set(item.id, item); created.push(item);
+        } else {
+          const id = uid();
+          const title = sanitizeName(f.name);
+          const doc = blankDoc(id, title, nativeWidth, nativeHeight);
+          doc.sourceImage = computeImagePlacement(nativeWidth, nativeHeight, activeArtboard(doc), "original");
+          created.push({
+            id, file: f, objectUrl: URL.createObjectURL(f), name: f.name,
+            width: nativeWidth, height: nativeHeight, status: "idle", rgba, doc,
+            projectName: title,
+          });
+        }
       } catch (err) {
         showToast(`Could not read ${f.name}: ${err instanceof Error ? err.message : err}`);
       }
     }
     if (!created.length) return;
-    updateItems((prev) => [...prev, ...created]);
-    activateDocument(created[created.length - 1].id);
-    setProjectName(sanitizeName(created[created.length - 1].name));
+    updateItems((prev) => [
+      ...prev.map((item) => replacements.get(item.id) ?? item),
+      ...created.filter((item) => !replacements.has(item.id)),
+    ]);
+    const last = created[created.length - 1];
+    activateDocument(last.id);
+    setProjectName(last.doc?.title ?? sanitizeName(last.name));
     for (const item of created) await traceItem(item, settingsRef.current);
   }, [showToast, traceItem, activateDocument, updateItems]);
 
@@ -613,24 +697,42 @@ export default function StudioPage() {
 
   /* ---------- settings: preset swap + debounced re-trace ---------- */
   const patchSettings = (p: Partial<TraceSettings>) => {
-    const previous = settingsRef.current;
-    const next = p.preset && p.preset !== previous.preset
-      ? { ...PRESET_DEFAULTS[p.preset], artboard: previous.artboard }
-      : { ...previous, ...p };
+    const previous = normalizeTraceSettings(settingsRef.current);
+    let next: TraceSettings;
+    if (p.preset && p.preset !== previous.preset) {
+      next = {
+        ...defaultTraceSettings(p.preset), artboard: previous.artboard,
+        backgroundMode: previous.backgroundMode, customBackground: previous.customBackground,
+        backgroundColor: previous.backgroundColor, backgroundTolerance: previous.backgroundTolerance,
+        edgeRefine: previous.edgeRefine, removeBackground: previous.removeBackground, keepWhite: previous.keepWhite,
+      };
+    } else next = { ...previous, ...p };
+    if (p.removeBackground !== undefined && p.backgroundMode === undefined) {
+      next.backgroundMode = p.removeBackground ? "remove" : "preserve";
+      next.removeBackground = p.removeBackground;
+      next.keepWhite = !p.removeBackground;
+    }
+    if (p.backgroundMode !== undefined) next.removeBackground = p.backgroundMode === "remove";
+    if (p.backgroundMode !== undefined || p.customBackground !== undefined || p.removeBackground !== undefined) {
+      next.keepWhite = p.keepWhite ?? (next.backgroundMode === "preserve"
+        || next.backgroundMode === "custom" && next.customBackground !== "transparent");
+    }
+    next = normalizeTraceSettings(next);
     if (JSON.stringify(next) === JSON.stringify(previous)) return;
     const item = active;
     if (item && (item.rgba || item.file)) {
-      // Cancel only this item's request. The effect below will request the
-      // new settings even when the old request was still tracing.
       cancelTrace(item.id);
       traceSuppressedRef.current.delete(item.id);
     }
     if (item) {
       const before = historyState(item, item.doc ?? null, selectedIds);
       const after = historyState(item, item.doc ?? null, selectedIds);
-      before.settings = { ...previous };
-      after.settings = { ...next };
+      before.settings = { ...previous }; after.settings = { ...next };
       recordHistory(item.id, "Trace settings", before, after);
+    }
+    if (p.backgroundMode !== undefined || p.customBackground !== undefined || p.removeBackground !== undefined) {
+      setExportTransparent(next.backgroundMode === "remove"
+        || next.backgroundMode === "custom" && next.customBackground === "transparent");
     }
     settingsRef.current = next;
     setSettings(next);
@@ -658,16 +760,16 @@ export default function StudioPage() {
     const view = doc
       ? viewForArtboard(doc, ab?.id)
       : { layers: item.result.layers, pathMeta: alignedMetaOf(item), groupNames: item.groupNames ?? {}, ids: [] };
-    const sourceWidth = doc?.width || item.result.width;
-    const sourceHeight = doc?.height || item.result.height;
     const W = ab ? Math.max(1, Math.round(ab.w)) : item.result.width;
     const H = ab ? Math.max(1, Math.round(ab.h)) : item.result.height;
     const longSide = artboardLongSide(settingsRef.current, W, H);
-    let layers = view.layers;
+    let layers = ab && (ab.x || ab.y)
+      ? view.layers.map((layer) => ({ ...layer, paths: layer.paths.map((d) => translatePathD(d, -ab.x, -ab.y)) }))
+      : view.layers;
     let pmeta = view.pathMeta;
-    if (exportTransparent) {
-      // Filter only true background paths, retaining enclosed white details.
-      const bgKeys = backgroundPathKeys(layers, sourceWidth, sourceHeight);
+    if (transparentExport) {
+      // Filter in artboard-local coordinates, retaining enclosed white details.
+      const bgKeys = backgroundPathKeys(layers, W, H);
       const pairs = layers.map((layer, li) => ({
         layer: { ...layer, paths: layer.paths.filter((_, pi) => !bgKeys.has(keyOf(li, pi))) },
         meta: (pmeta[li] ?? []).filter((_, pi) => !bgKeys.has(keyOf(li, pi))),
@@ -675,7 +777,13 @@ export default function StudioPage() {
       layers = pairs.map((pair) => pair.layer);
       pmeta = pairs.map((pair) => pair.meta);
     }
-    if (ab && (ab.x || ab.y)) layers = layers.map((layer) => ({ ...layer, paths: layer.paths.map((d) => translatePathD(d, -ab.x, -ab.y)) }));
+    if (ab) {
+      const background = artboardBackgroundLayer({ ...ab, x: 0, y: 0 });
+      if (background) {
+        layers = [background, ...layers];
+        pmeta = [[{ group: null }], ...pmeta];
+      }
+    }
     return {
       svg: buildSvg(layers, W, H, longSide, { pathMeta: pmeta, groupNames: view.groupNames, gradients: doc?.gradients }),
       eps: buildEps(layers, W, H, longSide, item.projectName, { x: 0, y: 0 }, { pathMeta: pmeta }),
@@ -701,13 +809,16 @@ export default function StudioPage() {
     const view = viewForArtboard(doc, ab.id);
     const W = Math.max(1, Math.round(ab.w)), H = Math.max(1, Math.round(ab.h));
     const longSide = artboardLongSide(settingsRef.current, W, H);
-    const bgKeys = exportTransparent ? backgroundPathKeys(view.layers, doc.width, doc.height) : new Set<string>();
+    const localLayers = ab.x || ab.y
+      ? view.layers.map((layer) => ({ ...layer, paths: layer.paths.map((d) => translatePathD(d, -ab.x, -ab.y)) }))
+      : view.layers;
+    const bgKeys = transparentExport ? backgroundPathKeys(localLayers, W, H) : new Set<string>();
     const parts: { id: string; layer: ColorLayer; meta: PathMeta; d: string }[] = [];
-    view.layers.forEach((layer, li) => layer.paths.forEach((d, pi) => {
+    localLayers.forEach((layer, li) => layer.paths.forEach((d, pi) => {
       const id = view.ids[li]?.[pi];
       const meta = view.pathMeta[li]?.[pi];
       if (!id || !meta || bgKeys.has(keyOf(li, pi)) || (selectedIds.size > 0 && !selectedIds.has(id))) return;
-      parts.push({ id, layer, meta, d: ab.x || ab.y ? translatePathD(d, -ab.x, -ab.y) : d });
+      parts.push({ id, layer, meta, d });
     }));
     if (!parts.length) { showToast(t.noResult); return; }
     const zip = new JSZip();
@@ -804,8 +915,8 @@ export default function StudioPage() {
       const res = await fetch("/samples/logo.png");
       const blob = await res.blob();
       const file = new File([blob], "sample-logo.png", { type: "image/png" });
-      setSettings((prev) => ({ ...PRESET_DEFAULTS.logo, artboard: prev.artboard }));
-      settingsRef.current = { ...PRESET_DEFAULTS.logo, artboard: settingsRef.current.artboard };
+      const next = defaultTraceSettings("logo");
+      setSettings(next); settingsRef.current = next;
       await addFiles([file]);
     } catch { showToast("Sample failed to load"); }
   };
@@ -842,6 +953,24 @@ export default function StudioPage() {
 
   const commitDoc = (newDoc: Doc, label: string, sel?: Set<string>, coalesceKey?: string) => {
     if (active) commitDocForItem(active, newDoc, label, sel, coalesceKey);
+  };
+
+  const setImagePlacementMode = (mode: "fit" | "fill" | "original") => {
+    const doc = active?.doc;
+    if (!doc?.sourceImage) return;
+    const placement = computeImagePlacement(doc.sourceImage.sourceWidth, doc.sourceImage.sourceHeight, activeArtboard(doc), mode);
+    commitDoc(updateSourceImagePlacement(doc, placement), `Image placement: ${mode}`);
+  };
+  const updateImagePlacement = (patch: Partial<SourceImagePlacement>) => {
+    const doc = active?.doc;
+    const current = doc?.sourceImage;
+    if (!doc || !current) return;
+    const next: SourceImagePlacement = { ...current, ...patch, mode: "custom" };
+    if (patch.width !== undefined && patch.height === undefined) next.height = next.width * current.sourceHeight / current.sourceWidth;
+    if (patch.height !== undefined && patch.width === undefined) next.width = next.height * current.sourceWidth / current.sourceHeight;
+    if (!(next.width > 0) || !(next.height > 0)) return;
+    next.scale = next.width / next.sourceWidth;
+    commitDoc(updateSourceImagePlacement(doc, next), "Image placement");
   };
 
   const selGuardId = (doc: Doc, id: string): boolean => {
@@ -1608,7 +1737,7 @@ export default function StudioPage() {
     const doc = active?.doc; if (!doc) return;
     const nd = cloneDoc(doc);
     const id = uid();
-    nd.artboards.push({ id, name: `${t.artboardName} ${nd.artboards.length + 1}`, x: Math.round(x), y: Math.round(y), w: Math.max(1, Math.round(w)), h: Math.max(1, Math.round(h)) });
+    nd.artboards.push({ id, name: `${t.artboardName} ${nd.artboards.length + 1}`, x: Math.round(x), y: Math.round(y), w: Math.max(1, Math.round(w)), h: Math.max(1, Math.round(h)), background: { mode: "white" } });
     nd.activeArtboardId = id;
     commitDoc(nd, t.addArtboard);
   };
@@ -1616,6 +1745,14 @@ export default function StudioPage() {
   const moveGuideById = (id: string, pos: number) => { const doc = active?.doc; if (doc) commitDoc(moveGuide(doc, id, pos), t.showGuides); };
   const deleteGuideById = (id: string) => { const doc = active?.doc; if (doc) commitDoc(deleteGuide(doc, id), t.clearGuides); };
 
+  const setActiveArtboardBackground = (background: import("../src/lib/doc").DocBackground) => {
+    const doc = active?.doc;
+    if (!doc) return;
+    const next = cloneDoc(doc);
+    const artboard = next.artboards.find((a) => a.id === next.activeArtboardId) ?? next.artboards[0];
+    artboard.background = { ...background };
+    commitDoc(next, "Artboard background");
+  };
   const setDocTitle = (v: string) => {
     const item = active;
     if (!item?.doc) return;
@@ -1801,7 +1938,7 @@ export default function StudioPage() {
         onOpen={() => fileInputRef.current?.click()}
         onOpenProject={() => projectInputRef.current?.click()}
         onImportSvg={() => svgInputRef.current?.click()}
-        onNew={newBlankDoc}
+        onNew={() => setNewDocumentOpen(true)}
         onSave={saveDocNow}
         onSaveAs={saveAsDoc}
         onRevert={revertDoc}
@@ -1874,7 +2011,7 @@ export default function StudioPage() {
           if (item) setProjectName(item.projectName);
         }}
         onClose={removeItem}
-        onNew={newBlankDoc}
+        onNew={() => setNewDocumentOpen(true)}
       />
       <div className="flex-1 flex min-h-0 relative">
         {/* center column */}
@@ -1882,7 +2019,7 @@ export default function StudioPage() {
           <Artboard
             key={active?.id ?? "empty"}
             ref={artboardRef} item={active ?? null} tool={tool} spaceHeld={spaceHeld}
-            exportTransparent={exportTransparent} removeBackground={settings.removeBackground}
+            exportTransparent={transparentExport} removeBackground={settings.backgroundMode === "remove"}
             onErasePath={erasePath}
             selected={selectedKeys} activeGroup={activeGroup}
             onSelectPath={onSelectPath} onSelectMany={onSelectMany}
@@ -1943,9 +2080,22 @@ export default function StudioPage() {
               </div>
               <div className="vs-panel-body vs-scroll" key={panelTab}>
                 {panelTab === "trace" && (
-                  <TracePanel t={t} lang={lang} settings={settings} patch={patchSettings} hasImage={!!active}
+                  <TracePanel t={t} lang={lang} settings={settings} patch={patchSettings} hasImage={!!active?.file?.size}
                     tracing={active?.status === "tracing"} onCancel={() => cancelTrace(active?.id)}
-                    onAiRemove={runAiRemove} aiBusy={aiBusy} onSeparateAll={() => separatePaths(null)} />
+                    onAiRemove={runAiRemove} aiBusy={aiBusy} onSeparateAll={() => separatePaths(null)}
+                    onTrace={() => active && void traceItem(active, settings)} progress={active?.progress} result={active?.result} doc={active?.doc}
+                    onPlacementMode={setImagePlacementMode} onPlacementChange={updateImagePlacement}
+                    onRestoreBackground={() => {
+                      if (!active?.originalRgba || !active.rgba) return;
+                      const restoredSettings = normalizeTraceSettings({
+                        ...settingsRef.current, backgroundMode: "preserve", removeBackground: false, keepWhite: true,
+                      });
+                      settingsRef.current = restoredSettings;
+                      setSettings(restoredSettings);
+                      setExportTransparent(false);
+                      const restored = { ...active, rgba: active.originalRgba };
+                      void traceItem(restored, restoredSettings);
+                    }} backgroundRemoved={!!active?.backgroundRemoved} />
                 )}
                 {panelTab === "layers" && (
                   <LayersPanel t={t} layers={activeView?.layers} onToggle={toggleLayer} onRename={renameLayer} onToggleLock={toggleLockLayer} onReorder={reorderLayer} onRecolor={recolorLayer}
@@ -1976,7 +2126,8 @@ export default function StudioPage() {
                 {panelTab === "artboards" && (
                   <ArtboardsPanel t={t} doc={active?.doc ?? null}
                     onSetActive={setActiveArtboardId} onAddBlank={addBlankArtboard} onAddPreset={addArtboardPreset}
-                    onDuplicate={duplicateArtboardById} onDelete={deleteArtboardById} onRename={renameArtboard} />
+                    onDuplicate={duplicateArtboardById} onDelete={deleteArtboardById} onRename={renameArtboard}
+                    onBackground={setActiveArtboardBackground} />
                 )}
                 {panelTab === "history" && (
                   <HistoryPanel t={t} entries={historyEntries} onJump={jumpHistory}
@@ -1991,7 +2142,7 @@ export default function StudioPage() {
                         placeholder={active?.projectName ?? ""} />
                     </div>
                     <ExportPanel t={t} canExport={canExport} onSvg={exportSvg} onEps={exportEps} onPng={exportPng} onZip={exportZip}
-                      busy={busy} transparent={exportTransparent} onToggleTransparent={setExportTransparent}
+                      busy={busy} transparent={transparentExport} onToggleTransparent={setExportTransparent}
                       onZipParts={exportPartsZip} partsLabel={selectedIds.size ? t.exportSelectionParts : t.exportParts} epsWarning={epsWarning} />
                   </>
                 )}
@@ -2009,12 +2160,13 @@ export default function StudioPage() {
         <div className="vs-mobile-backdrop" onClick={() => setMobileMenu(false)} />
         <MobileMenu t={t} lang={lang} setLang={setLang} theme={theme}
           toggleTheme={() => setTheme((value) => value === "dark" ? "light" : "dark")}
-          onNew={newBlankDoc} onOpen={() => fileInputRef.current?.click()} onSave={() => void saveDocNow()}
+          onNew={() => setNewDocumentOpen(true)} onOpen={() => fileInputRef.current?.click()} onSave={() => void saveDocNow()}
           onExport={() => openPanel("export")} onClose={() => setMobileMenu(false)} />
       </>}
 
       <StatusBar t={t} busy={tracing}
-        dims={active ? `${active.width} × ${active.height}` : undefined}
+        dims={active?.doc ? (() => { const ab = activeArtboard(active.doc!); return `${ab.w} × ${ab.h}`; })()
+          : active ? `${active.width} × ${active.height}` : undefined}
         paths={active?.result?.pathCount} anchors={active?.result?.anchorCount}
         layers={active?.result?.layers.length} ms={active?.result?.ms}
         zoomPct={zoomPct} onResetZoom={() => artboardRef.current?.fit()} shortcuts={t.shortcuts} />
@@ -2033,6 +2185,8 @@ export default function StudioPage() {
           {toast}
         </div>
       )}
+
+      <DocumentSetupDialog open={newDocumentOpen} onClose={() => setNewDocumentOpen(false)} onCreate={confirmNewDocument} />
 
       {helpDialog === "shortcuts" && (
         <Modal title={t.keyboardShortcuts} onClose={() => setHelpDialog(null)}>

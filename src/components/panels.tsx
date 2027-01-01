@@ -85,79 +85,153 @@ function Toggle({ label, on, onChange }: { label: string; on: boolean; onChange:
   );
 }
 
-export function TracePanel({ t, lang, settings, patch, hasImage, tracing, onCancel, onAiRemove, aiBusy, onSeparateAll }: {
+export function TracePanel({ t, lang, settings, patch, hasImage, tracing, onCancel, onAiRemove, aiBusy, onSeparateAll,
+  onTrace, progress, result, doc, onPlacementMode, onPlacementChange, onRestoreBackground, backgroundRemoved }: {
   t: Dict; lang: "en" | "fa"; settings: TraceSettings;
   patch: (p: Partial<TraceSettings>) => void; hasImage: boolean;
   tracing: boolean; onCancel: () => void;
   onAiRemove: () => void; aiBusy: boolean; onSeparateAll: () => void;
+  onTrace?: () => void;
+  progress?: { phase: string; value: number; elapsedMs?: number };
+  result?: import("../lib/types").TraceResult;
+  doc?: import("../lib/doc").Doc | null;
+  onPlacementMode?: (mode: "fit" | "fill" | "original") => void;
+  onPlacementChange?: (patch: Partial<import("../lib/doc").SourceImagePlacement>) => void;
+  onRestoreBackground?: () => void;
+  backgroundRemoved?: boolean;
 }) {
   const bw = settings.preset === "silhouette";
+  const source = doc?.sourceImage;
+  const selectCls = "w-full h-10 rounded-lg border vs-line vs-panel2 px-2 bg-transparent text-sm outline-none focus:border-[var(--accent)]";
+  const phaseLabel = ({ preprocess: "Image preparation", analyze: "Color analysis", trace: "Vector tracing", optimize: "Path optimization", parse: "SVG parsing" } as Record<string, string>)[progress?.phase ?? ""] ?? "Processing";
   return (
     <div className="p-4 space-y-4">
-      {tracing && <button className="vs-touch w-full min-h-11 rounded-lg border vs-line vs-panel2 text-sm font-medium"
-        onClick={onCancel}>{t.cancel}</button>}
-      <div>
+      {tracing && <div className="rounded-lg border vs-line vs-panel2 p-3" role="status" aria-live="polite" data-trace-progress>
+        <div className="flex justify-between gap-2 text-xs"><span>{phaseLabel}</span><span className="tabular-nums">{Math.round((progress?.value ?? 0) * 100)}%</span></div>
+        <div className="h-1.5 rounded-full bg-[var(--line)] mt-2 overflow-hidden"><div className="h-full vs-accent transition-all" style={{ width: `${Math.round((progress?.value ?? 0) * 100)}%` }} /></div>
+        <div className="flex items-center justify-between mt-2 text-[11px] vs-dim"><span>{progress?.elapsedMs ?? 0} ms elapsed</span>
+          <button className="vs-touch min-h-8 px-2 rounded-md border vs-line text-xs" onClick={onCancel}>{t.cancel}</button></div>
+      </div>}
+      {onTrace && <button className="vs-touch w-full min-h-11 rounded-lg vs-accent text-sm font-medium disabled:opacity-40 disabled:pointer-events-none"
+        disabled={!hasImage || tracing} onClick={onTrace}>{tracing ? "Trace again" : "Trace image"}</button>}
+
+      <section>
         <div className="text-xs vs-dim mb-2">{t.preset}</div>
         <div className="grid grid-cols-2 gap-2">
-          {PRESET_ORDER.map((id) => (
-            <button key={id}
-              className={`vs-touch min-h-11 rounded-lg border px-2 py-2 text-[13px] leading-snug text-start ${settings.preset === id ? "vs-accent-soft border-[var(--accent)]" : "vs-panel2 vs-line"}`}
-              onClick={() => patch({ preset: id })}
-              aria-pressed={settings.preset === id}>
-              {PRESET_LABELS[id][lang]}
-            </button>
-          ))}
+          {PRESET_ORDER.map((id) => <button key={id}
+            className={`vs-touch min-h-11 rounded-lg border px-2 py-2 text-[13px] leading-snug text-start ${settings.preset === id ? "vs-accent-soft border-[var(--accent)]" : "vs-panel2 vs-line"}`}
+            onClick={() => patch({ preset: id })} aria-pressed={settings.preset === id}>
+            {PRESET_LABELS[id][lang]}
+          </button>)}
         </div>
-      </div>
+        <p className="text-[11px] vs-dim mt-2 leading-snug">Fast Preview is only a lower-resolution preview; it never replaces the original image.</p>
+      </section>
 
-      <Slider label={t.colors} value={settings.colors} min={2} max={32}
-        disabled={bw || !hasImage} onChange={(v) => patch({ colors: v })} />
-      <Slider label={t.threshold} value={settings.threshold} min={0} max={255}
-        disabled={!bw || !hasImage} onChange={(v) => patch({ threshold: v })} />
-      <Slider label={t.pathDetail} value={settings.detail} min={0} max={100}
-        disabled={!hasImage} onChange={(v) => patch({ detail: v })}
-        fmt={(v) => `${v}%`} />
-      <Slider label={t.cornerSmoothness} value={settings.smoothness} min={0} max={100}
-        disabled={!hasImage} onChange={(v) => patch({ smoothness: v })}
-        fmt={(v) => `${v}%`} />
-      <Slider label={t.speckle} value={settings.speckle} min={0} max={50}
-        disabled={!hasImage} onChange={(v) => patch({ speckle: v })}
-        fmt={(v) => (v === 0 ? "0" : `${v} px²`)} />
+      <section className="border-t vs-line pt-3 space-y-3">
+        <h3 className="text-sm font-semibold">Image background</h3>
+        <div className="grid grid-cols-3 gap-1">
+          {(["preserve", "remove", "custom"] as const).map((mode) => <button key={mode}
+            className={`vs-touch min-h-10 rounded-lg border px-1 text-[11px] leading-tight ${settings.backgroundMode === mode ? "vs-accent-soft border-[var(--accent)]" : "vs-panel2 vs-line"}`}
+            aria-pressed={settings.backgroundMode === mode} onClick={() => patch({ backgroundMode: mode })}>
+            {mode === "preserve" ? "Preserve original" : mode === "remove" ? "Transparent" : "Custom"}
+          </button>)}
+        </div>
+        <Toggle label={t.removeBg} on={settings.backgroundMode === "remove"} onChange={(v) => patch({ removeBackground: v })} />
+        <p className="text-[11px] vs-dim leading-snug">Preserve Original Background is the default. Transparent mode removes only border-connected background pixels.</p>
+        {settings.backgroundMode !== "preserve" && <>
+          {(settings.backgroundMode === "remove" || settings.customBackground === "color") && <div className="flex items-end gap-2">
+            <label className="flex-1"><span className="text-xs vs-dim block mb-1">{settings.backgroundMode === "remove" ? "Color to remove" : "Replacement color"}</span>
+              <input type="color" className="w-full h-10 rounded-lg border vs-line vs-panel2 p-1 bg-transparent" aria-label="Background color"
+                value={settings.backgroundColor || "#FFFFFF"} onChange={(e) => patch({ backgroundColor: e.target.value.toUpperCase() })} /></label>
+            {settings.backgroundMode === "remove" && <button type="button" className="vs-touch min-h-10 px-2 rounded-lg border vs-line vs-panel2 text-xs" aria-label="Auto detect background color"
+              onClick={() => patch({ backgroundColor: "" })}>Auto</button>}
+          </div>}
+          {settings.backgroundMode === "custom" && settings.customBackground !== "color" && <p className="text-[11px] vs-dim">Border colors are detected automatically.</p>}
+          <Slider label="Color tolerance" value={settings.backgroundTolerance} min={0} max={100}
+            onChange={(v) => patch({ backgroundTolerance: v })} fmt={(v) => `${v}%`} />
+          <Toggle label="Edge refinement" on={settings.edgeRefine} onChange={(v) => patch({ edgeRefine: v })} />
+        </>}
+        {settings.backgroundMode === "custom" && <label className="block"><span className="text-xs vs-dim block mb-1">Custom background</span>
+          <select className={selectCls} aria-label="Custom background" value={settings.customBackground}
+            onChange={(e) => patch({ customBackground: e.target.value as typeof settings.customBackground })}>
+            <option value="original">Original image background</option><option value="white">White</option><option value="black">Black</option>
+            <option value="color">Selected color</option><option value="transparent">Transparent</option>
+          </select></label>}
+        <Toggle label={t.keepWhite} on={settings.keepWhite} onChange={(v) => patch({ keepWhite: v })} />
+        <p className="text-[11px] vs-dim leading-snug -mt-1">{t.keepWhiteHint}</p>
+        {onRestoreBackground && (settings.backgroundMode !== "preserve" || backgroundRemoved) && <button
+          className="vs-touch w-full min-h-10 rounded-lg border vs-line vs-panel2 text-sm" onClick={onRestoreBackground}>Undo background removal</button>}
+      </section>
 
-      <Toggle label={t.removeBg} on={settings.removeBackground}
-        onChange={(v) => patch({ removeBackground: v })} />
+      {source && onPlacementMode && onPlacementChange && <section className="border-t vs-line pt-3 space-y-3">
+        <h3 className="text-sm font-semibold">Image placement</h3>
+        <div className="grid grid-cols-3 gap-1">
+          {(["fit", "fill", "original"] as const).map((mode) => <button key={mode}
+            className={`vs-touch min-h-10 rounded-lg border px-1 text-[11px] ${source.mode === mode ? "vs-accent-soft border-[var(--accent)]" : "vs-panel2 vs-line"}`}
+            aria-pressed={source.mode === mode} onClick={() => onPlacementMode(mode)}>
+            {mode === "fit" ? "Fit inside" : mode === "fill" ? "Fill artboard" : "Original size"}
+          </button>)}
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <NumField label="Image X" value={source.x} step={0.1} onCommit={(x) => onPlacementChange({ x })} />
+          <NumField label="Image Y" value={source.y} step={0.1} onCommit={(y) => onPlacementChange({ y })} />
+          <NumField label="Image width" value={source.width} min={0.1} step={0.1} onCommit={(width) => onPlacementChange({ width })} />
+          <NumField label="Image height" value={source.height} min={0.1} step={0.1} onCommit={(height) => onPlacementChange({ height })} />
+        </div>
+        <p className="text-[11px] vs-dim">Fit and Fill preserve aspect ratio. Original size uses the source pixel dimensions without stretching.</p>
+      </section>}
 
-      <Toggle label={t.keepWhite} on={settings.keepWhite}
-        onChange={(v) => patch({ keepWhite: v })} />
-      <p className="text-[11px] vs-dim leading-snug -mt-1">{t.keepWhiteHint}</p>
+      <section className="border-t vs-line pt-3 space-y-3">
+        <Slider label={t.colors} value={settings.colors} min={2} max={64} disabled={bw || !hasImage} onChange={(v) => patch({ colors: v })} />
+        <Slider label={t.threshold} value={settings.threshold} min={0} max={255} disabled={!bw || !hasImage} onChange={(v) => patch({ threshold: v })} />
+        <Slider label={t.pathDetail} value={settings.detail} min={0} max={100} disabled={!hasImage} onChange={(v) => patch({ detail: v })} fmt={(v) => `${v}%`} />
+        <Slider label={t.cornerSmoothness} value={settings.smoothness} min={0} max={100} disabled={!hasImage} onChange={(v) => patch({ smoothness: v })} fmt={(v) => `${v}%`} />
+        <Slider label={t.speckle} value={settings.speckle} min={0} max={256} disabled={!hasImage} onChange={(v) => patch({ speckle: v })} fmt={(v) => `${v} px²`} />
+      </section>
 
-      <div>
+      <details className="border-t vs-line pt-3">
+        <summary className="cursor-pointer text-sm font-semibold min-h-10">Advanced settings</summary>
+        <div className="space-y-3 pt-3">
+          <label className="block"><span className="text-xs vs-dim block mb-1">Processing resolution</span>
+            <select className={selectCls} aria-label="Processing resolution" value={settings.processingMaxDimension}
+              onChange={(e) => patch({ processingMaxDimension: Number(e.target.value) })}>
+              <option value={0}>Native resolution</option><option value={512}>512 px long edge</option><option value={1024}>1024 px long edge</option>
+              <option value={1600}>1600 px long edge</option><option value={2400}>2400 px long edge</option><option value={4096}>4096 px long edge</option>
+            </select></label>
+          <Slider label="Color precision" value={settings.colorPrecision} min={1} max={8} onChange={(v) => patch({ colorPrecision: v })} />
+          <Slider label="Path precision" value={settings.pathPrecision} min={0} max={3} onChange={(v) => patch({ pathPrecision: v })} />
+          <Slider label="Noise reduction" value={settings.noiseReduction} min={0} max={100} onChange={(v) => patch({ noiseReduction: v })} fmt={(v) => `${v}%`} />
+          <Slider label="Brightness" value={settings.brightness} min={-100} max={100} onChange={(v) => patch({ brightness: v })} />
+          <Slider label="Contrast" value={settings.contrast} min={-100} max={100} onChange={(v) => patch({ contrast: v })} />
+          <Slider label="Saturation" value={settings.saturation} min={0} max={200} onChange={(v) => patch({ saturation: v })} fmt={(v) => `${v}%`} />
+          <Toggle label="Optimize duplicate and empty paths" on={settings.optimize} onChange={(v) => patch({ optimize: v })} />
+        </div>
+      </details>
+
+      <div className="border-t vs-line pt-3 space-y-2">
         <button className="vs-touch w-full min-h-11 rounded-lg border vs-line vs-panel2 text-sm font-medium flex items-center justify-center gap-2 disabled:opacity-40 disabled:pointer-events-none"
-          disabled={!hasImage} onClick={onSeparateAll}>
-          <IconSplit size={17} />{t.separateObjects}
-        </button>
-      </div>
-
-      <div>
+          disabled={!hasImage} onClick={onSeparateAll}><IconSplit size={17} />{t.separateObjects}</button>
         <button className="vs-touch w-full min-h-11 rounded-lg border vs-line vs-panel2 text-sm font-medium flex items-center justify-center gap-2 disabled:opacity-40 disabled:pointer-events-none"
-          disabled={!hasImage || aiBusy} onClick={onAiRemove}>
-          <IconSparkles size={17} />{aiBusy ? t.aiBusy : t.aiRemoveBg}
-        </button>
-        <p className="text-[11px] vs-dim pt-1.5 leading-snug">{t.aiNote}</p>
+          disabled={!hasImage || aiBusy} onClick={onAiRemove}><IconSparkles size={17} />{aiBusy ? t.aiBusy : t.aiRemoveBg}</button>
+        <p className="text-[11px] vs-dim leading-snug">{t.aiNote}</p>
       </div>
 
       <div>
-        <div className="text-xs vs-dim mb-2">{t.artboard}</div>
+        <div className="text-xs vs-dim mb-2">Export long edge</div>
         <div className="grid grid-cols-3 gap-1 vs-panel2 border vs-line rounded-lg p-1">
-          {(["native", "4k", "8k"] as const).map((s) => (
-            <button key={s}
-              className={`vs-touch min-h-10 rounded-md text-sm ${settings.artboard === s ? "vs-accent" : "hover:bg-[var(--panel)]"}`}
-              onClick={() => patch({ artboard: s })} aria-pressed={settings.artboard === s}>
-              {s === "native" ? t.native : s === "4k" ? "4K · 4096" : "8K · 8192"}
-            </button>
-          ))}
+          {(["native", "4k", "8k"] as const).map((s) => <button key={s}
+            className={`vs-touch min-h-10 rounded-md text-sm ${settings.artboard === s ? "vs-accent" : "hover:bg-[var(--panel)]"}`}
+            onClick={() => patch({ artboard: s })} aria-pressed={settings.artboard === s}>
+            {s === "native" ? t.native : s === "4k" ? "4K · 4096" : "8K · 8192"}
+          </button>)}
         </div>
       </div>
+      {result && <div className="border-t vs-line pt-3 text-[11px] vs-dim leading-relaxed" data-trace-metrics>
+        <strong className="text-xs vs-text" style={{ color: "var(--text)" }}>Result inspection</strong><br />
+        {result.pathCount} paths · {result.colorCount ?? result.layers.length} colors · {result.svgBytes ?? 0} bytes<br />
+        {result.ms} ms total{result.stageMs ? ` · prep ${result.stageMs.preprocess} / trace ${result.stageMs.trace} / optimize ${result.stageMs.optimize} ms` : ""}<br />
+        {result.processingWidth && result.processingHeight ? `Processed at ${result.processingWidth} × ${result.processingHeight}` : "Native processing resolution"}
+      </div>}
       <p className="text-xs vs-dim">{t.retraceHint}</p>
     </div>
   );
@@ -485,7 +559,7 @@ export function AlignPanel({ t, hasSelection, onAlign, onDistribute }: {
   );
 }
 
-export function ArtboardsPanel({ t, doc, onSetActive, onAddBlank, onAddPreset, onDuplicate, onDelete, onRename }: {
+export function ArtboardsPanel({ t, doc, onSetActive, onAddBlank, onAddPreset, onDuplicate, onDelete, onRename, onBackground }: {
   t: Dict; doc: Doc | null;
   onSetActive: (id: string) => void;
   onAddBlank: () => void;
@@ -493,6 +567,7 @@ export function ArtboardsPanel({ t, doc, onSetActive, onAddBlank, onAddPreset, o
   onDuplicate: (id: string) => void;
   onDelete: (id: string) => void;
   onRename: (id: string, name: string) => void;
+  onBackground?: (patch: import("../lib/doc").DocBackground) => void;
 }) {
   if (!doc) return <div className="p-4 text-sm vs-dim">{t.noResult}</div>;
   const presetLabel = (id: string) =>
@@ -531,6 +606,24 @@ export function ArtboardsPanel({ t, doc, onSetActive, onAddBlank, onAddPreset, o
         onClick={onAddBlank}>
         + {t.addArtboard} (800 × 600)
       </button>
+      {onBackground && (() => {
+        const selected = doc.artboards.find((a) => a.id === doc.activeArtboardId) ?? doc.artboards[0];
+        const background = selected.background ?? { mode: "white" as const };
+        return <section className="border-t vs-line pt-3 space-y-3">
+          <h3 className="text-sm font-semibold">Selected artboard background</h3>
+          <p className="text-[11px] vs-dim">Sheet appearance only. Imported image backgrounds remain separate.</p>
+          <label className="block"><span className="text-xs vs-dim block mb-1">Mode</span>
+            <select className="w-full h-10 rounded-lg border vs-line vs-panel2 px-2 bg-transparent text-sm" aria-label="Selected artboard background mode"
+              value={background.mode} onChange={(e) => onBackground({ ...background, mode: e.target.value as import("../lib/doc").DocBackground["mode"] })}>
+              <option value="white">White</option><option value="color">Custom color</option><option value="transparent">Transparent checkerboard</option>
+            </select></label>
+          {background.mode === "color" && <label className="flex items-center gap-3"><span className="text-xs vs-dim">Color</span>
+            <input type="color" className="w-14 h-10 rounded-lg border vs-line vs-panel2 p-1 bg-transparent" aria-label="Selected artboard background color"
+              value={background.color ?? "#FFFFFF"} onChange={(e) => onBackground({ ...background, color: e.target.value.toUpperCase(), mode: "color" })} /></label>}
+          <label className="vs-checkbox"><input type="checkbox" aria-label="Include artboard background in export" checked={background.includeLayer ?? false}
+            onChange={(e) => onBackground({ ...background, includeLayer: e.target.checked })} /> Include as an exportable background layer</label>
+        </section>;
+      })()}
     </div>
   );
 }

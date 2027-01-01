@@ -73,6 +73,7 @@ try {
   // Open the mobile menu with a real touch and create a clean document.
   await tapElement('button[aria-label="Menu"]');
   await tapText("^New$", true);
+  await tapText("^Create document$", true);
   row("Mobile menu creates a document by touch", (await tabsCount()) === 1 || (await pathCount()) === 0);
   // Open More tools and choose Rectangle using touch only.
   await tapElement(".vs-mobile-more");

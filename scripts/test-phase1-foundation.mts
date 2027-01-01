@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import "fake-indexeddb/auto";
 import {
-  blankDoc, docToView, findPath, insertPath, normalizeDoc, parseDoc, serializeDoc,
+  blankDoc, DOC_SCHEMA_VERSION, docToView, findPath, insertPath, normalizeDoc, parseDoc, serializeDoc,
   setPathsVisible, transformDocPaths, updatePathStyles, replacePathD,
   buildIsolatedDoc, commitIsolatedDoc, type Doc,
 } from "../src/lib/doc";
@@ -42,7 +42,7 @@ test("schema migration preserves paths and generates stable missing IDs", () => 
   const layers = legacy.layers as { paths: Record<string, unknown>[] }[];
   delete layers[0].paths[0].id;
   const doc = normalizeDoc(legacy);
-  assert.ok(doc); assert.equal(doc.schemaVersion, 2); assert.equal(doc.layers[0].paths.length, 2);
+  assert.ok(doc); assert.equal(doc.schemaVersion, DOC_SCHEMA_VERSION); assert.equal(doc.layers[0].paths.length, 2);
   assert.ok(doc.layers[0].paths[0].id); assert.notEqual(doc.layers[0].paths[0].id, doc.layers[0].paths[1].id);
   assert.equal(parseDoc(JSON.stringify(legacy))?.id, "doc-1");
 });

@@ -1,5 +1,8 @@
-export type PresetId = "silhouette" | "logo" | "illustration" | "photo";
+export type PresetId = "preview" | "balanced" | "high" | "maximum" | "logo" | "illustration" | "photo" | "silhouette";
 export type ArtboardSize = "4k" | "8k" | "native";
+export type BackgroundMode = "preserve" | "remove" | "custom";
+export type CustomBackground = "original" | "white" | "black" | "color" | "transparent";
+export type TracePhase = "preprocess" | "analyze" | "trace" | "optimize" | "parse";
 
 export interface TraceSettings {
   preset: PresetId;
@@ -13,12 +16,34 @@ export interface TraceSettings {
   smoothness: number;
   /** Speckle removal area in px² (VTracer filterSpeckle). */
   speckle: number;
-  /** Flood-fill the corner color to transparent before tracing. */
+  /** Legacy compatibility flag. New UI uses backgroundMode. */
   removeBackground: boolean;
-  /** Keep enclosed white areas as white shapes. When false (default),
-   *  enclosed near-white regions become real holes (see-through). */
+  /** Keep enclosed white areas as white shapes. */
   keepWhite: boolean;
+  /** Legacy export long-edge control; native preserves document dimensions. */
   artboard: ArtboardSize;
+  /** Image-background operation, independent of the artboard background. */
+  backgroundMode: BackgroundMode;
+  customBackground: CustomBackground;
+  backgroundColor: string;
+  /** 0-100 color-distance tolerance for border-connected background removal. */
+  backgroundTolerance: number;
+  /** Opt-in, conservative alpha edge refinement during background removal. */
+  edgeRefine: boolean;
+  /** Maximum processed long edge; 0 means native resolution. */
+  processingMaxDimension: number;
+  /** VTracer color precision (1-8). */
+  colorPrecision: number;
+  /** VTracer path coordinate precision (0-3). */
+  pathPrecision: number;
+  /** Edge-preserving preprocessing noise reduction (0-100). */
+  noiseReduction: number;
+  /** Real pixel preprocessing adjustments (-100..100, saturation 0..200). */
+  brightness: number;
+  contrast: number;
+  saturation: number;
+  /** Remove exact duplicate/empty paths after tracing, without deleting detail. */
+  optimize: boolean;
 }
 
 export interface ColorLayer {
@@ -94,13 +119,31 @@ export interface PathMeta {
   maskId?: string;
 }
 
+export interface TraceStageTiming {
+  preprocess: number;
+  trace: number;
+  optimize: number;
+  svg: number;
+}
+
 export interface TraceResult {
+  /** Document/canvas dimensions after optional image placement. */
   width: number;
   height: number;
+  /** Original decoded raster dimensions, before processing. */
+  sourceWidth?: number;
+  sourceHeight?: number;
+  /** Dimensions actually sent to VTracer after normalization. */
+  processingWidth?: number;
+  processingHeight?: number;
   layers: ColorLayer[];
   pathCount: number;
   anchorCount: number;
   ms: number;
+  colorCount?: number;
+  svgBytes?: number;
+  stageMs?: TraceStageTiming;
+  warnings?: string[];
 }
 
 import type { Doc } from "./doc";
@@ -110,14 +153,18 @@ export interface QueueItem {
   file: File;
   objectUrl: string; // original raster, for before/after preview
   name: string;
+  /** Native source dimensions. rgba may be downscaled for memory safety. */
   width: number;
   height: number;
   status: "idle" | "tracing" | "done" | "error";
   error?: string;
-  progress?: { phase: "preprocess" | "trace" | "parse"; value: number };
+  progress?: { phase: TracePhase; value: number; elapsedMs?: number };
   result?: TraceResult;
   /** RGBA source kept only while dirty so re-tracing stays instant. */
   rgba?: { data: ArrayBuffer; width: number; height: number };
+  /** Unmodified source pixels for explicit background-removal undo. */
+  originalRgba?: { data: ArrayBuffer; width: number; height: number };
+  backgroundRemoved?: boolean;
   /** Per-path metadata aligned with result.layers[].paths[][]. */
   pathMeta?: PathMeta[][];
   /** Group id -> display name. */
@@ -141,14 +188,30 @@ export interface WorkerError {
 export interface WorkerProgress {
   type: "progress";
   id: string;
-  phase: "preprocess" | "trace" | "parse";
+  phase: TracePhase;
+  /** Completed-stage fraction, not a fabricated time estimate. */
   value: number;
+  elapsedMs?: number;
 }
 export type WorkerOut = WorkerDone | WorkerError | WorkerProgress;
 export interface WorkerCancel {
   type: "cancel";
   id: string;
 }
+export interface TracePlacement {
+  x: number;
+  y: number;
+  scale?: number;
+  width?: number;
+  height?: number;
+}
 export type WorkerIn =
-  | { type: "trace"; id: string; rgba: ArrayBuffer; width: number; height: number; settings: TraceSettings }
+  | {
+      type: "trace"; id: string; rgba: ArrayBuffer; width: number; height: number; settings: TraceSettings;
+      /** Native dimensions when rgba was memory-capped during decoding. */
+      sourceWidth?: number; sourceHeight?: number;
+      /** Optional placement into an existing document canvas. */
+      placement?: TracePlacement;
+      canvas?: { width: number; height: number };
+    }
   | WorkerCancel;

@@ -50,6 +50,7 @@ interface Props {
   onSample: () => void;
   onZoomPct: (pct: number) => void;
   doc?: Doc | null;
+  artboardBackground?: Doc["artboards"][number]["background"];
   onGuideCreate?: (axis: "x" | "y", pos: number) => void;
   onGuideMove?: (id: string, pos: number) => void;
   onGuideDelete?: (id: string) => void;
@@ -135,6 +136,11 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
   const result = p.item?.result;
   const iw = positive(result?.width ?? p.item?.width, 800);
   const ih = positive(result?.height ?? p.item?.height, 600);
+  const sourcePlacement = p.doc?.sourceImage;
+  const imageX = sourcePlacement?.x ?? 0;
+  const imageY = sourcePlacement?.y ?? 0;
+  const imageW = positive(sourcePlacement?.width, iw);
+  const imageH = positive(sourcePlacement?.height, ih);
   const { cw, ch } = size;
   // ResizeObserver can briefly report a zero-sized container while a mobile
   // sheet opens. Keep the aspect ratio and fit viewport finite in that frame.
@@ -358,7 +364,7 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
     }
     // Divider grab (before/after wipe)
     if (p.showOriginal && result) {
-      const sx = ((wipe * iw - (cur.cx - cur.vw / 2)) / cur.vw) * cw;
+      const sx = ((imageX + wipe * imageW - (cur.cx - cur.vw / 2)) / cur.vw) * cw;
       if (Math.abs(pt.x - sx) < 18) { setInteractionMode("wipe"); setDragging(true); return; }
     }
     const ws = p.doc?.workspace;
@@ -568,7 +574,7 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
     pointers.current.set(e.pointerId, pt);
     if (mode.current === "wipe" && result) {
       const svgX = cur.cx - cur.vw / 2 + (pt.x / cw) * cur.vw;
-      setWipe(clamp(svgX / iw, 0.02, 0.98));
+      setWipe(clamp((svgX - imageX) / imageW, 0.02, 0.98));
       return;
     }
     if (mode.current === "guideNew" || mode.current === "guideMove") {
@@ -903,14 +909,23 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
       }}>
       {p.item && (
         <svg ref={svgRef} className="absolute inset-0 w-full h-full" viewBox={viewBox} preserveAspectRatio="xMidYMid meet" aria-label={p.item.name}>
+          <rect x={cur.cx - cur.vw / 2} y={cur.cy - vh / 2} width={cur.vw} height={vh} fill="var(--workspace)" />
           <defs>
             <clipPath id="vs-wipe">
-              <rect x={0} y={0} width={iw * wipe} height={ih} />
+              <rect x={imageX} y={imageY} width={imageW * wipe} height={imageH} />
+            </clipPath>
+            <clipPath id="vs-vector-wipe">
+              <rect x={imageX + imageW * wipe} y={imageY} width={imageW * (1 - wipe)} height={imageH} />
             </clipPath>
             <pattern id="vs-check" width={tile} height={tile} patternUnits="userSpaceOnUse">
               <rect x={0} y={0} width={tile} height={tile} fill="#ffffff" />
               <rect x={0} y={0} width={tile / 2} height={tile / 2} fill="#cfd3da" />
               <rect x={tile / 2} y={tile / 2} width={tile / 2} height={tile / 2} fill="#cfd3da" />
+            </pattern>
+            <pattern id="vs-artboard-check" width={Math.max(12, iw * 0.014)} height={Math.max(12, iw * 0.014)} patternUnits="userSpaceOnUse">
+              <rect width="100%" height="100%" fill="#fff" />
+              <rect width="50%" height="50%" fill="#d7d9de" />
+              <rect x="50%" y="50%" width="50%" height="50%" fill="#d7d9de" />
             </pattern>
             {gridVisible && (
               <pattern id="vs-grid" width={gridG} height={gridG} patternUnits="userSpaceOnUse">
@@ -936,14 +951,18 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
           {/* artboard sheets */}
           {p.doc && p.doc.artboards.length > 0 ? p.doc.artboards.map((a) => {
             const isActive = a.id === p.doc!.activeArtboardId;
-            const overlapsImg = a.x < iw && a.x + a.w > 0 && a.y < ih && a.y + a.h > 0;
+            const overlapsImg = a.x < imageX + imageW && a.x + a.w > imageX && a.y < imageY + imageH && a.y + a.h > imageY;
             const label = `${a.name} · ${Math.round(a.w)}×${Math.round(a.h)}`;
             const fs = Math.max(cur.vw * 0.016, 8);
             return (
               <Fragment key={a.id}>
                 <rect x={a.x + a.w * 0.012} y={a.y + a.h * 0.02} width={a.w} height={a.h} fill="#000" opacity={0.25} style={{ pointerEvents: "none" }} />
                 <rect x={a.x} y={a.y} width={a.w} height={a.h}
-                  fill={showChecker && overlapsImg ? "url(#vs-check)" : "var(--artboard)"}
+                  data-artboard-background={a.background?.mode ?? "white"}
+                  fill={a.background?.mode === "transparent" ? "url(#vs-artboard-check)"
+                    : showChecker && overlapsImg && !a.background?.includeLayer ? "url(#vs-check)"
+                    : a.background?.mode === "color" && a.background.color ? a.background.color
+                    : a.background?.mode === "white" ? "#FFFFFF" : "var(--artboard)"}
                   stroke={isActive ? "#2f7df6" : "rgba(120,140,160,0.55)"}
                   strokeWidth={Math.max(1, cur.vw * 0.0012)} vectorEffect="non-scaling-stroke"
                   style={{ pointerEvents: "none" }} />
@@ -960,16 +979,18 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
                 fill={showChecker ? "url(#vs-check)" : "var(--artboard)"} />
             </>
           )}
-          {/* original raster (before), clipped to the left of the wipe */}
-          {p.showOriginal && p.item.objectUrl && (
-            <image href={p.item.objectUrl} x={0} y={0} width={iw} height={ih}
-              preserveAspectRatio="none" clipPath="url(#vs-wipe)" />
+          {/* Real raster preview during tracing, and the before side of comparison. */}
+          {p.item.objectUrl && (p.showOriginal || p.item.status === "tracing" || !result) && (
+            <image href={p.item.objectUrl} x={imageX} y={imageY} width={imageW} height={imageH}
+              preserveAspectRatio="none" clipPath={p.showOriginal ? "url(#vs-wipe)" : undefined}
+              data-raster-preview="true" />
           )}
           {gridVisible && (
             <rect x={cur.cx - cur.vw / 2} y={cur.cy - vh / 2} width={cur.vw} height={vh}
               fill="url(#vs-grid)" style={{ pointerEvents: "none" }} />
           )}
-          {/* traced vector */}
+          {/* traced vector; comparison clips it to the after side of the wipe */}
+          <g clipPath={p.showOriginal ? "url(#vs-vector-wipe)" : undefined}>
           {result && result.layers.map((l, li) =>
             l.visible ? (
               <g key={li} fill={l.color}>
@@ -1000,6 +1021,7 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
               </g>
             ) : null,
           )}
+          </g>
           {/* outline overlay: real path strokes + anchor points */}
           {p.outline && result && (
             <g fill="none" stroke="#22d3ee" vectorEffect="non-scaling-stroke" strokeWidth={1.4} style={{ pointerEvents: "none" }}>
@@ -1143,8 +1165,8 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
           })()}
           {p.showOriginal && result && (
             <g stroke="#2f7df6" strokeWidth={cur.vw * 0.0018}>
-              <line x1={iw * wipe} y1={-ih * 0.05} x2={iw * wipe} y2={ih * 1.05} />
-              <circle cx={iw * wipe} cy={ih / 2} r={cur.vw * 0.011} fill="#2f7df6" stroke="none" opacity={0.9} />
+              <line x1={imageX + imageW * wipe} y1={imageY - imageH * 0.05} x2={imageX + imageW * wipe} y2={imageY + imageH * 1.05} />
+              <circle cx={imageX + imageW * wipe} cy={imageY + imageH / 2} r={cur.vw * 0.011} fill="#2f7df6" stroke="none" opacity={0.9} />
             </g>
           )}
         </svg>

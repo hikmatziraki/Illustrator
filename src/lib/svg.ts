@@ -363,6 +363,24 @@ function gradientDefinitions(gradients: DocGradient[] | undefined): string[] {
   return out.length ? [`<defs>${out.join("")}</defs>`] : [];
 }
 
+/** A real, optional artboard sheet layer for SVG/EPS/PNG export. The canvas
+ * checkerboard is deliberately not included. */
+export function artboardBackgroundLayer(artboard: {
+  x: number; y: number; w: number; h: number;
+  background?: { mode: "white" | "transparent" | "color"; color?: string; includeLayer?: boolean };
+}): ColorLayer | null {
+  const background = artboard.background;
+  if (!background?.includeLayer || background.mode === "transparent") return null;
+  const color = background.mode === "color" && /^#[0-9a-f]{6}$/i.test(background.color ?? "")
+    ? normalizeColor(background.color!) : "#FFFFFF";
+  const { x, y, w, h } = artboard;
+  if (![x, y, w, h].every(Number.isFinite) || w <= 0 || h <= 0) return null;
+  return {
+    color, name: "Artboard background", visible: true,
+    paths: [`M ${fmt(x)} ${fmt(y)} H ${fmt(x + w)} V ${fmt(y + h)} H ${fmt(x)} Z`],
+  };
+}
+
 /** Build a standalone SVG string grouped by color. Scales by transform if needed.
  *  With meta, layers carry data-layer names and grouped paths are nested in
  *  named <g> elements (Illustrator keeps these as groups). */

@@ -16,7 +16,7 @@ import { transformPathD } from "./path-edit";
  */
 
 export type Units = "px" | "in" | "mm" | "cm" | "pt";
-export const DOC_SCHEMA_VERSION = 2;
+export const DOC_SCHEMA_VERSION = 3;
 
 /** A cumulative affine transform relative to the path's original geometry. */
 export interface DocumentTransform { a: number; b: number; c: number; d: number; e: number; f: number }
@@ -71,6 +71,8 @@ export interface DocPath {
    *  and positive uniform scaling synchronize it; incompatible geometry edits
    *  detach it rather than leaving a stale regeneration source. */
   text?: TextStyle;
+  /** Marks paths generated from the placed raster image. */
+  sourceImage?: boolean;
 }
 
 export interface DocLayer {
@@ -82,6 +84,24 @@ export interface DocLayer {
   paths: DocPath[];
 }
 
+export interface DocBackground {
+  mode: "white" | "transparent" | "color";
+  color?: string;
+  /** Include an actual background rectangle in exports. The on-canvas
+   * checkerboard/white sheet alone is never exported as artwork. */
+  includeLayer?: boolean;
+}
+export interface SourceImagePlacement {
+  sourceWidth: number;
+  sourceHeight: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  scale: number;
+  mode?: "fit" | "fill" | "original" | "custom";
+}
+
 export interface DocArtboard {
   id: string;
   name: string;
@@ -91,6 +111,8 @@ export interface DocArtboard {
   h: number;
   /** Optional explicit ownership; absent preserves legacy shared content. */
   pathIds?: string[];
+  /** Artboard sheet background, distinct from traced image content. */
+  background?: DocBackground;
 }
 
 export interface Guide {
@@ -116,9 +138,11 @@ export interface Doc {
   schemaVersion?: number;
   title: string;
   units: Units;
-  /** Trace-space canvas size (the placed image bounds). */
+  /** Document canvas size in trace-space px at 96 dpi. */
   width: number;
   height: number;
+  /** Placed source raster metadata for the specialized tracing workflow. */
+  sourceImage?: SourceImagePlacement;
   artboards: DocArtboard[];
   activeArtboardId: string;
   layers: DocLayer[];
@@ -177,7 +201,7 @@ export function presetSizePx(p: ArtboardPreset): [number, number] {
 /* ---------- construction ---------- */
 
 export function blankDoc(id: string, title: string, w = 800, h = 600, units: Units = "px"): Doc {
-  const ab: DocArtboard = { id: `${id}-ab1`, name: "Artboard 1", x: 0, y: 0, w, h };
+  const ab: DocArtboard = { id: `${id}-ab1`, name: "Artboard 1", x: 0, y: 0, w, h, background: { mode: "white" } };
   return {
     id, schemaVersion: DOC_SCHEMA_VERSION, title, units, width: w, height: h,
     artboards: [{ ...ab, pathIds: [] }], activeArtboardId: ab.id,
@@ -185,16 +209,25 @@ export function blankDoc(id: string, title: string, w = 800, h = 600, units: Uni
   };
 }
 
+export interface DocFromResultOptions {
+  /** Keep the user-created artboard and place the trace into its coordinate
+   * system instead of replacing the artboard with the raster dimensions. */
+  preserveArtboard?: boolean;
+}
+
 /** Build (or rebuild) a Doc from a fresh trace. Preserves artboards,
- *  workspace, units and title from `prev` when re-tracing. */
+ * workspace, units and title from `prev` when re-tracing. */
 export function docFromResult(
   id: string,
   title: string,
   result: TraceResult,
   prev?: Doc | null,
   units: Units = "px",
+  options: DocFromResultOptions = {},
 ): Doc {
   const oldLayers = prev?.layers ?? [];
+  const preserveArtboard = options.preserveArtboard === true && !!prev?.artboards.length;
+  const previousActive = preserveArtboard ? activeArtboard(prev!) : null;
   const preserveStructure = !!prev && oldLayers.length === result.layers.length
     && oldLayers.every((layer, index) => layer.paths.length === result.layers[index]?.paths.length);
   const reserved = new Set(oldLayers.flatMap((layer) => layer.paths.map((path) => path.id)));
@@ -219,30 +252,45 @@ export function docFromResult(
       locked: oldLayer?.locked ?? layer.locked,
       paths: layer.paths.map((d, pi) => {
         const oldPath = preserveStructure ? oldLayer.paths[pi] : undefined;
-        if (oldPath) return { ...structuredClone(oldPath), d, originalD: undefined, transform: undefined };
-        return { id: nid(), d, group: null };
+        if (oldPath) return {
+          ...structuredClone(oldPath), d, originalD: undefined, transform: undefined,
+          ...(oldPath.sourceImage !== undefined ? { sourceImage: oldPath.sourceImage } : {}),
+        };
+        return { id: nid(), d, group: null, ...(prev?.sourceImage ? { sourceImage: true } : {}) };
       }),
     };
   });
   const allIds = new Set(layers.flatMap((layer) => layer.paths.map((path) => path.id)));
-  const artboards: DocArtboard[] = prev?.artboards?.length
-    ? prev.artboards.map((artboard, index) => index === 0
-      ? { ...artboard, w: result.width, h: result.height, x: 0, y: 0 }
-      : { ...artboard })
-    : [{ id: `${id}-ab1`, name: "Artboard 1", x: 0, y: 0, w: result.width, h: result.height, pathIds: [] }];
-  artboards.forEach((artboard, index) => {
-    if (artboard.pathIds) artboard.pathIds = artboard.pathIds.filter((pathId) => allIds.has(pathId));
-    if (index === 0 && artboard.pathIds) artboard.pathIds = [...allIds];
-  });
+  let artboards: DocArtboard[];
+  if (preserveArtboard) {
+    artboards = prev!.artboards.map((artboard) => ({
+      ...artboard,
+      ...(artboard.pathIds ? { pathIds: [...artboard.pathIds] } : {}),
+      ...(artboard.background ? { background: { ...artboard.background } } : {}),
+    }));
+  } else {
+    artboards = prev?.artboards?.length
+      ? prev.artboards.map((artboard, index) => index === 0
+        ? { ...artboard, w: result.width, h: result.height, x: 0, y: 0 }
+        : { ...artboard })
+      : [{ id: `${id}-ab1`, name: "Artboard 1", x: 0, y: 0, w: result.width, h: result.height, pathIds: [] }];
+  }
+  artboards = artboards.map((artboard) => ({ ...artboard, background: artboard.background ?? { mode: "white" as const } }));
   const activeArtboardId = prev?.activeArtboardId && artboards.some((artboard) => artboard.id === prev.activeArtboardId)
     ? prev.activeArtboardId
     : artboards[0].id;
+  const targetArtboardId = preserveArtboard ? activeArtboardId : artboards[0].id;
+  artboards.forEach((artboard) => {
+    if (artboard.pathIds) artboard.pathIds = artboard.pathIds.filter((pathId) => allIds.has(pathId));
+    if (artboard.id === targetArtboardId && artboard.pathIds) artboard.pathIds = [...allIds];
+  });
   const groups = preserveStructure ? { ...(prev?.groups ?? {}) } : {};
   const groupTree = preserveStructure ? structuredClone(prev?.groupTree ?? []) : [];
   for (const node of groupTree) node.children = node.children.filter((child) => allIds.has(child) || !!groupTree.find((candidate) => candidate.id === child));
   return {
     id, schemaVersion: DOC_SCHEMA_VERSION, title: prev?.title ?? title, units: prev?.units ?? units,
-    width: result.width, height: result.height,
+    width: previousActive?.w ?? result.width, height: previousActive?.h ?? result.height,
+    ...(preserveArtboard && prev?.sourceImage ? { sourceImage: { ...prev.sourceImage } } : {}),
     artboards, activeArtboardId, layers, groups, groupTree,
     gradients: prev?.gradients ?? [],
     masks: preserveStructure ? (prev?.masks ?? []).map((mask) => ({ ...mask, pathIds: mask.pathIds.filter((pathId) => allIds.has(pathId)) })) : [],
@@ -311,6 +359,11 @@ export function activeArtboard(doc: Doc): DocArtboard {
 /** Union of the trace canvas and all artboards (for fit-zoom). */
 export function docBounds(doc: Doc): { x: number; y: number; w: number; h: number } {
   let x0 = 0, y0 = 0, x1 = doc.width, y1 = doc.height;
+  if (doc.sourceImage) {
+    x0 = Math.min(x0, doc.sourceImage.x); y0 = Math.min(y0, doc.sourceImage.y);
+    x1 = Math.max(x1, doc.sourceImage.x + doc.sourceImage.width);
+    y1 = Math.max(y1, doc.sourceImage.y + doc.sourceImage.height);
+  }
   for (const a of doc.artboards) {
     x0 = Math.min(x0, a.x); y0 = Math.min(y0, a.y);
     x1 = Math.max(x1, a.x + a.w); y1 = Math.max(y1, a.y + a.h);
@@ -321,6 +374,28 @@ export function docBounds(doc: Doc): { x: number; y: number; w: number; h: numbe
 /* ---------- cloning and non-destructive transforms ---------- */
 
 export const cloneDoc = (d: Doc): Doc => structuredClone(d);
+
+/** Move/resize only the placed raster's vector paths and keep the comparison
+ * image in the same coordinate system. Other document artwork is untouched. */
+export function updateSourceImagePlacement(doc: Doc, next: SourceImagePlacement): Doc {
+  const previous = doc.sourceImage;
+  if (!previous || !(previous.width > 0) || !(previous.height > 0)) return doc;
+  if (![next.sourceWidth, next.sourceHeight, next.x, next.y, next.width, next.height, next.scale]
+    .every((value) => typeof value === "number" && Number.isFinite(value))
+    || next.sourceWidth <= 0 || next.sourceHeight <= 0 || next.width <= 0 || next.height <= 0 || next.scale <= 0) {
+    throw new Error("Invalid source image placement.");
+  }
+  const out = cloneDoc(doc);
+  const sx = next.width / previous.width, sy = next.height / previous.height;
+  const matrix = { a: sx, b: 0, c: 0, d: sy, e: next.x - previous.x * sx, f: next.y - previous.y * sy };
+  for (const layer of out.layers) for (const path of layer.paths) {
+    if (!path.sourceImage) continue;
+    path.d = transformPathD(path.d, matrix);
+    path.originalD = undefined; path.transform = undefined; path.text = undefined;
+  }
+  out.sourceImage = { ...next };
+  return out;
+}
 
 const identityTransform = (): DocumentTransform => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
 const multiplyTransform = (m: DocumentTransform, n: DocumentTransform): DocumentTransform => ({
@@ -629,7 +704,7 @@ export function addArtboard(doc: Doc, name?: string, w = 800, h = 600): { doc: D
   const out = cloneDoc(doc);
   const maxX = out.artboards.reduce((m, a) => Math.max(m, a.x + a.w), out.width);
   const id = `ab${++out.seq}`;
-  const ab: DocArtboard = { id, name: name ?? `Artboard ${out.artboards.length + 1}`, x: maxX + 40, y: 0, w, h, pathIds: [] };
+  const ab: DocArtboard = { id, name: name ?? `Artboard ${out.artboards.length + 1}`, x: maxX + 40, y: 0, w, h, pathIds: [], background: { mode: "white" } };
   out.artboards.push(ab);
   out.activeArtboardId = id;
   return { doc: out, id };
@@ -726,6 +801,19 @@ function assertValidDocumentShape(input: Record<string, unknown>): void {
     if (value !== undefined && (typeof value !== "number" || !Number.isFinite(value))) throw new Error(`Invalid ${label}.`);
   };
   positive(input.width, "document width"); positive(input.height, "document height");
+  if (input.sourceImage !== undefined) {
+    const source = input.sourceImage;
+    if (!isRecord(source)) throw new Error("Invalid source image placement.");
+    for (const key of ["sourceWidth", "sourceHeight", "width", "height", "scale"]) {
+      const value = source[key];
+      if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) throw new Error(`Invalid source image ${key}.`);
+    }
+    for (const key of ["x", "y"]) {
+      const value = source[key];
+      if (typeof value !== "number" || !Number.isFinite(value)) throw new Error(`Invalid source image ${key}.`);
+    }
+    if (source.mode !== undefined && !["fit", "fill", "original", "custom"].includes(source.mode as string)) throw new Error("Invalid source image placement mode.");
+  }
   if (input.title !== undefined && typeof input.title !== "string") throw new Error("Invalid document title.");
   if (input.units !== undefined && !["px", "in", "mm", "cm", "pt"].includes(input.units as string)) throw new Error("Invalid units.");
   finite(input.seq, "document sequence");
@@ -734,6 +822,11 @@ function assertValidDocumentShape(input: Record<string, unknown>): void {
     finite(artboard.x, "artboard x"); finite(artboard.y, "artboard y");
     positive(artboard.w, "artboard width"); positive(artboard.h, "artboard height");
     if (artboard.pathIds !== undefined && (!Array.isArray(artboard.pathIds) || artboard.pathIds.some((id) => typeof id !== "string"))) throw new Error("Invalid artboard ownership.");
+    if (artboard.background !== undefined) {
+      if (!isRecord(artboard.background) || !["white", "transparent", "color"].includes(artboard.background.mode as string)) throw new Error("Invalid artboard background.");
+      if (artboard.background.color !== undefined && !/^#[0-9a-f]{6}$/i.test(artboard.background.color as string)) throw new Error("Invalid artboard background color.");
+      if (artboard.background.includeLayer !== undefined && typeof artboard.background.includeLayer !== "boolean") throw new Error("Invalid artboard background layer setting.");
+    }
   }
   for (const layer of input.layers as unknown[]) {
     if (!isRecord(layer) || !Array.isArray(layer.paths)) throw new Error("Invalid layer.");
@@ -754,6 +847,7 @@ function assertValidDocumentShape(input: Record<string, unknown>): void {
       if (path.maskId !== undefined && (typeof path.maskId !== "string" || !/^[A-Za-z0-9_-]+$/.test(path.maskId))) throw new Error("Invalid mask reference.");
       if (path.text !== undefined && !normalizeTextStyle(path.text)) throw new Error("Invalid text style.");
       if (path.artboardIds !== undefined && (!Array.isArray(path.artboardIds) || path.artboardIds.some((id) => typeof id !== "string"))) throw new Error("Invalid path artboard ownership.");
+      if (path.sourceImage !== undefined && typeof path.sourceImage !== "boolean") throw new Error("Invalid source image path marker.");
       const transform = path.transform;
       if (transform !== undefined) {
         if (!isRecord(transform) || !["a", "b", "c", "d", "e", "f"].every((key) => typeof transform[key] === "number" && Number.isFinite(transform[key] as number))) throw new Error("Invalid path transform.");
@@ -840,8 +934,9 @@ function normalizeDocInternal(input: unknown): Doc | null {
     w: Number.isFinite(a.w) && a.w > 0 ? a.w : candidate.width,
     h: Number.isFinite(a.h) && a.h > 0 ? a.h : candidate.height,
     pathIds: Array.isArray(a.pathIds) ? a.pathIds.filter((id): id is string => typeof id === "string") : undefined,
+    background: isRecord(a.background) ? a.background as unknown as DocBackground : { mode: "white" },
   }));
-  if (!candidate.artboards.length) candidate.artboards = [{ id: "ab1", name: "Artboard 1", x: 0, y: 0, w: candidate.width, h: candidate.height, pathIds: [] }];
+  if (!candidate.artboards.length) candidate.artboards = [{ id: "ab1", name: "Artboard 1", x: 0, y: 0, w: candidate.width, h: candidate.height, pathIds: [], background: { mode: "white" } }];
   candidate.activeArtboardId = candidate.artboards.some((a) => a.id === candidate.activeArtboardId) ? candidate.activeArtboardId : candidate.artboards[0].id;
   const generatedPathIds = new Set<string>();
   candidate.layers = candidate.layers.map((layer, li) => {

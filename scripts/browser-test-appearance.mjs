@@ -111,7 +111,8 @@ try {
   await page.goto(BASE, { waitUntil: "networkidle0", timeout: 60000 });
   await sleep(700);
   await clickText("^File$", true); await sleep(200);
-  await clickText("^New$", true); await sleep(600);
+  await clickText("^New$", true); await sleep(250);
+  await clickText("^Create document$", true); await sleep(600);
   const start = await point(0.42, 0.25), end = await point(0.68, 0.48);
   if (!start || !end) throw new Error("Canvas geometry was not available");
   await page.keyboard.press("m"); await sleep(250);

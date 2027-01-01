@@ -152,7 +152,7 @@ row("native project Save As downloads JSON", !!nativeName, nativeName || "no dow
 let nativeDoc = null;
 if (nativeName) {
   nativeDoc = JSON.parse(readFileSync(`${DL}/${nativeName}`, "utf8"));
-  row("native project contains a versioned document", nativeDoc.schemaVersion === 2 && nativeDoc.layers?.some((layer) => layer.paths.length > 0), `schema=${nativeDoc.schemaVersion}`);
+  row("native project contains a versioned document", nativeDoc.schemaVersion === 3 && nativeDoc.layers?.some((layer) => layer.paths.length > 0), `schema=${nativeDoc.schemaVersion}`);
 }
 
 // Remove the in-memory/autosaved original so the same native file can be opened
