@@ -1,4 +1,4 @@
-import type { ColorLayer } from "./types";
+import type { ColorLayer, PathMeta } from "./types";
 
 export interface Pt { x: number; y: number }
 export type Seg =
@@ -243,8 +243,20 @@ const fmt = (n: number) => {
 };
 
 export interface SvgMeta {
-  pathMeta?: { group: string | null }[][];
+  pathMeta?: PathMeta[][];
   groupNames?: Record<string, string>;
+}
+
+/** Per-path appearance attributes for SVG output (Phase 2 styles).
+ *  Only present fields are emitted; layer `<g fill>` provides the default. */
+export function pathStyleAttrs(m: PathMeta | undefined): string {
+  if (!m) return "";
+  const attrs: string[] = [];
+  if (m.fill) attrs.push(`fill="${m.fill === "none" ? "none" : normalizeColor(m.fill)}"`);
+  if (m.stroke) attrs.push(`stroke="${m.stroke}"`);
+  if (m.strokeWidth !== undefined) attrs.push(`stroke-width="${m.strokeWidth}"`);
+  if (m.opacity !== undefined && m.opacity !== 1) attrs.push(`opacity="${m.opacity}"`);
+  return attrs.length ? " " + attrs.join(" ") : "";
 }
 
 const slugify = (s: string): string =>
@@ -280,11 +292,11 @@ export function buildSvg(layers: ColorLayer[], width: number, height: number, lo
         if (!g) ungrouped.push(pi);
         else { if (!byGroup.has(g)) byGroup.set(g, []); byGroup.get(g)!.push(pi); }
       });
-      for (const pi of ungrouped) inner.push(`<path d="${l.paths[pi]}"/>`);
+      for (const pi of ungrouped) inner.push(`<path d="${l.paths[pi]}"${pathStyleAttrs(row[pi])}/>`);
       for (const [gid, pis] of byGroup) {
         const gname = meta?.groupNames?.[gid] || gid;
         inner.push(`<g id="${slugify(gname)}" data-group="${escAttr(gname)}">`);
-        for (const pi of pis) inner.push(`<path d="${l.paths[pi]}"/>`);
+        for (const pi of pis) inner.push(`<path d="${l.paths[pi]}"${pathStyleAttrs(row[pi])}/>`);
         inner.push(`</g>`);
       }
     }

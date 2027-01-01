@@ -133,6 +133,8 @@ npm run test:engine            # VTracer WASM + SVG/EPS exporters, gap holes, kn
 python3 scripts/render-eps.py  # EPS-vs-SVG geometry compare (pure-Python PS-subset renderer)
 node scripts/browser-test.mjs  # full headless-Chromium suite (requires a running server + puppeteer env)
 node scripts/browser-test-phase1.mjs  # Phase 1 workspace checks (menus, rulers, guides, artboards, tabs, recovery)
+node scripts/browser-test-phase2.mjs  # Phase 2 drawing/editing checks (Pen/shapes/Direct/isolation/Select Same/nudge)
+npx tsx scripts/test-phase2-engine.mts  # Phase 2 geometry + Doc style/isolation ops + SVG/EPS style export (33 checks)
 ```
 
 Verified during development (2027-01-01), full details in git history:
@@ -145,6 +147,14 @@ Verified during development (2027-01-01), full details in git history:
   all four EPS files render matching the SVG (mean abs. diff ≤ 0.43).
 - ✅ Production build (`next build`) passes TypeScript + bundling, worker
   and WASM assets included.
+- ✅ **Phase 2: 37/37 drawing/editing checks** (`browser-test-phase2.mjs`) +
+  **33/33 engine checks** (`test-phase2-engine.mts`): Pen (click/drag/close/Enter),
+  Pencil, Rectangle/Ellipse/Polygon/Star/Line with draw-default fill/stroke,
+  Direct anchor drag + Alt-toggle, Select Same Fill, group isolation
+  (move persists after exit), Transform panel X, Simplify, arrow-key nudge,
+  blank-doc first draw, shortcut remap (A/P/N/M/L/Q/Shift+E). Per-path
+  fill/stroke/width/opacity now export to SVG (all) and EPS (opacity dropped —
+  EPS Level 2 has no transparency).
 - ✅ **Phase 1: 45/45 workspace checks** (`browser-test-phase1.mjs`): menus,
   rulers toggle + drag-to-create guides + double-click delete, grid,
   Ctrl+Y outline, artboard presets, document tabs, IndexedDB crash

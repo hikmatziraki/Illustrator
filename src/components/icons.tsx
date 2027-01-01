@@ -156,3 +156,29 @@ export const IconChevronUp = ({ size }: { size?: number }) => (
 export const IconChevronDown = ({ size }: { size?: number }) => (
   <Svg size={size}><path d="M6 10l6 6 6-6" /></Svg>
 );
+
+/* Phase 2 drawing tools (original glyphs) */
+export const IconDirect = ({ size }: { size?: number }) => (
+  <Svg size={size}><path d="M6 3l13 8-7.5 1L9 19 6 3z" fill="none" strokeWidth="1.8" /><circle cx="6" cy="3" r="1.6" fill="currentColor" stroke="none" /></Svg>
+);
+export const IconPen = ({ size }: { size?: number }) => (
+  <Svg size={size}><path d="M12 3l5 8-5 10-5-10 5-8z" /><path d="M12 11v7" strokeDasharray="2 1.6" /><circle cx="12" cy="3" r="1.4" fill="currentColor" stroke="none" /><circle cx="7" cy="11" r="1.4" fill="currentColor" stroke="none" /><circle cx="17" cy="11" r="1.4" fill="currentColor" stroke="none" /></Svg>
+);
+export const IconPencil = ({ size }: { size?: number }) => (
+  <Svg size={size}><path d="M4 20l1-4L16.5 4.5a2.1 2.1 0 013 3L8 19l-4 1z" /><path d="M14.5 6.5l3 3" /></Svg>
+);
+export const IconRect = ({ size }: { size?: number }) => (
+  <Svg size={size}><rect x="3.5" y="6" width="17" height="12" rx="1" /></Svg>
+);
+export const IconEllipse = ({ size }: { size?: number }) => (
+  <Svg size={size}><circle cx="12" cy="12" r="8.5" /></Svg>
+);
+export const IconPolygon = ({ size }: { size?: number }) => (
+  <Svg size={size}><path d="M12 3.5l8 5.8-3 9.2H7L4 9.3l8-5.8z" /></Svg>
+);
+export const IconStar = ({ size }: { size?: number }) => (
+  <Svg size={size}><path d="M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6L12 16.7l-5.4 2.9 1.1-6L3.2 9.4l6.1-.8L12 3z" /></Svg>
+);
+export const IconLine = ({ size }: { size?: number }) => (
+  <Svg size={size}><path d="M5 19L19 5" /><circle cx="5" cy="19" r="1.5" fill="currentColor" stroke="none" /><circle cx="19" cy="5" r="1.5" fill="currentColor" stroke="none" /></Svg>
+);

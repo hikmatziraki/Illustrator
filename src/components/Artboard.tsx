@@ -2,8 +2,13 @@ import {
   forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, Fragment,
 } from "react";
 import type { QueueItem } from "../lib/types";
-import { anchorsOf, backgroundPathKeys, pathBBox, type Pt } from "../lib/svg";
-import { docBounds, formatLen, unitFactor, type Doc } from "../lib/doc";
+import { anchorsOf, backgroundPathKeys, pathBBox, parsePath, type Pt } from "../lib/svg";
+import {
+  anchorList, anchorsToD, convertAnchorD, ellipseD, freehandD, isSmoothAt, lineD,
+  moveAnchorD, moveHandleD, nearestAnchor, nearestSegment, polygonD, rectD,
+  splitSegmentD, starD, type Anchor,
+} from "../lib/path-edit";
+import { docBounds, formatLen, unitFactor, type Doc, type DrawStyle } from "../lib/doc";
 import { LogoMark, IconUpload } from "./icons";
 import type { Tool } from "./chrome";
 import type { Dict } from "../lib/i18n";
@@ -47,6 +52,16 @@ interface Props {
   onGuideDelete?: (id: string) => void;
   onArtboardSelect?: (id: string) => void;
   onArtboardCreate?: (x: number, y: number, w: number, h: number) => void;
+  /* Phase 2: drawing + direct anchor editing */
+  onDrawPath: (d: string) => void;
+  onReplacePath: (li: number, pi: number, d: string) => void;
+  onIsolateSel?: () => void;
+  onExitIsolation?: () => void;
+  isolatedGroup?: string | null;
+  drawStyle: DrawStyle;
+  shapeParams: { polygonSides: number; starPoints: number; starInner: number };
+  onSimplifySel?: () => void;
+  onStraightenSel?: () => void;
 }
 
 const CAL = 18; // ruler thickness (px)
@@ -68,7 +83,19 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
   const [wipe, setWipe] = useState(0.5);
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const pinch = useRef<{ dist: number; mx: number; my: number } | null>(null);
-  const mode = useRef<"pan" | "wipe" | "box" | "lasso" | "knife" | "move" | "guideNew" | "guideMove" | "abNew" | null>(null);
+  const mode = useRef<"pan" | "wipe" | "box" | "lasso" | "knife" | "move" | "guideNew" | "guideMove" | "abNew" | "penDrag" | "pencil" | "shape" | "anchorDrag" | "handleDrag" | null>(null);
+  /* Phase 2 draft/editing state */
+  const [penAnchors, setPenAnchors] = useState<Anchor[] | null>(null);
+  const penDragRef = useRef<{ index: number; start: Pt; moved: boolean; corner: boolean } | null>(null);
+  const [pencilPts, setPencilPts] = useState<Pt[] | null>(null);
+  const shapeStartRef = useRef<Pt | null>(null);
+  const [shapeCur, setShapeCur] = useState<Pt | null>(null);
+  const shapeModsRef = useRef<{ shift: boolean; alt: boolean }>({ shift: false, alt: false });
+  const [anchorPreview, setAnchorPreview] = useState<{ li: number; pi: number; d: string; index: number } | null>(null);
+  const anchorDragRef = useRef<{
+    li: number; pi: number; index: number; kind: "anchor" | "in" | "out";
+    origD: string; origHandle: Pt; startPt: Pt; moved: boolean;
+  } | null>(null);
   const [guidePreview, setGuidePreview] = useState<{ axis: "x" | "y"; pos: number } | null>(null);
   const guideDrag = useRef<{ axis: "x" | "y"; id?: string; from?: number } | null>(null);
   const [abRect, setAbRect] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
@@ -175,6 +202,72 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
   const metaOf = (li: number, pi: number) => p.item?.pathMeta?.[li]?.[pi]?.group ?? null;
   const isLocked = (li: number) => !!result?.layers[li]?.locked;
   const inScope = (li: number, pi: number) => !p.activeGroup || metaOf(li, pi) === p.activeGroup;
+
+  /* ---- Phase 2 helpers ---- */
+  const distPt = (a: Pt, b: Pt) => Math.hypot(a.x - b.x, a.y - b.y);
+
+  const finishPen = useCallback((anchors: Anchor[] | null, closed: boolean) => {
+    if (anchors && anchors.length >= 2) p.onDrawPath(anchorsToD(anchors, closed));
+    setPenAnchors(null);
+    penDragRef.current = null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [p.onDrawPath]);
+
+  const cancelDrafts = useCallback(() => {
+    setPenAnchors(null); setPencilPts(null); setShapeCur(null);
+    penDragRef.current = null; shapeStartRef.current = null;
+    if (mode.current === "penDrag" || mode.current === "pencil" || mode.current === "shape") mode.current = null;
+  }, []);
+
+  // Cancel in-progress drafts when switching tools; Enter/Escape finish/cancel pen.
+  useEffect(() => { cancelDrafts(); /* eslint-disable-next-line */ }, [effTool]);
+  useEffect(() => {
+    if (!penAnchors && !pencilPts) return;
+    const h = (e: KeyboardEvent) => {
+      const tgt = e.target as HTMLElement | null;
+      if (tgt?.closest?.("input, textarea, select")) return;
+      if (e.key === "Enter" && penAnchors) { e.preventDefault(); e.stopPropagation(); finishPen(penAnchors, false); }
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); cancelDrafts(); }
+    };
+    window.addEventListener("keydown", h, true);
+    return () => window.removeEventListener("keydown", h, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [penAnchors, pencilPts]);
+
+  /** Shape path `d` from start/current + modifier constraints. */
+  const shapeDFor = (start: Pt, curPt: Pt, shift: boolean, alt: boolean): string | null => {
+    const tool = effTool;
+    if (tool === "line") {
+      let end = { ...curPt };
+      if (shift) {
+        const dx = end.x - start.x, dy = end.y - start.y;
+        const len = Math.hypot(dx, dy);
+        if (len > 0) {
+          const ang = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
+          end = { x: start.x + Math.cos(ang) * len, y: start.y + Math.sin(ang) * len };
+        }
+      }
+      if (distPt(start, end) < 2) return null;
+      return lineD(start, end);
+    }
+    let x0 = start.x, y0 = start.y, x1 = curPt.x, y1 = curPt.y;
+    if (alt) { x1 = 2 * x0 - x1; y1 = 2 * y0 - y1; }
+    let w = x1 - x0, h = y1 - y0;
+    if (shift) {
+      const m = Math.max(Math.abs(w), Math.abs(h));
+      w = Math.sign(w || 1) * m; h = Math.sign(h || 1) * m;
+      x1 = x0 + w; y1 = y0 + h;
+    }
+    const bx = Math.min(x0, x1), by = Math.min(y0, y1);
+    const bw2 = Math.abs(x1 - x0), bh2 = Math.abs(y1 - y0);
+    if (bw2 < 3 || bh2 < 3) return null;
+    const cx = bx + bw2 / 2, cy = by + bh2 / 2;
+    if (tool === "rect") return rectD(bx, by, bw2, bh2, 0);
+    if (tool === "ellipse") return ellipseD(cx, cy, bw2 / 2, bh2 / 2);
+    if (tool === "polygon") return polygonD(cx, cy, Math.min(bw2, bh2) / 2, p.shapeParams.polygonSides);
+    if (tool === "star") return starD(cx, cy, Math.min(bw2, bh2) / 2, p.shapeParams.starPoints, p.shapeParams.starInner / 100);
+    return null;
+  };
 
   // Paths hidden by the transparent-export filter (true background only;
   // enclosed white islands stay visible when keepWhite is on). Indices into
@@ -298,6 +391,92 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
       setLassoPts([svgPoint(e)]);
       shiftAtDown.current = e.shiftKey;
       mode.current = "lasso"; setDragging(true);
+      return;
+    }
+    /* ---- Phase 2 drawing tools ---- */
+    if ((effTool === "pen" || effTool === "pencil" || effTool === "rect" || effTool === "ellipse" ||
+         effTool === "polygon" || effTool === "star" || effTool === "line") && p.doc) {
+      const sp = svgPoint(e);
+      if (effTool === "pen") {
+        const curA = penAnchors;
+        if (e.altKey && curA && curA.length) {
+          // Alt-click: convert the last anchor to a corner point.
+          setPenAnchors(curA.map((a, i) => (i === curA.length - 1 ? { p: a.p } : a)));
+          pointers.current.delete(e.pointerId);
+          return;
+        }
+        if (curA && curA.length >= 2 && distPt(sp, curA[0].p) <= 7 * docPerPx) {
+          finishPen(curA, true);
+          pointers.current.delete(e.pointerId);
+          return;
+        }
+        const next = curA ? [...curA, { p: sp }] : [{ p: sp }];
+        setPenAnchors(next);
+        penDragRef.current = { index: next.length - 1, start: sp, moved: false, corner: false };
+        mode.current = "penDrag"; setDragging(true);
+        return;
+      }
+      if (effTool === "pencil") {
+        setPencilPts([sp]);
+        mode.current = "pencil"; setDragging(true);
+        return;
+      }
+      shapeStartRef.current = sp;
+      shapeModsRef.current = { shift: e.shiftKey, alt: e.altKey };
+      setShapeCur(sp);
+      mode.current = "shape"; setDragging(true);
+      return;
+    }
+    /* ---- Phase 2 direct selection (anchors/handles/segments) ---- */
+    if (effTool === "direct" && result) {
+      const sp = svgPoint(e);
+      const tol = 7 * docPerPx;
+      let handled = false;
+      outer: for (let li = result.layers.length - 1; li >= 0; li--) {
+        const layer = result.layers[li];
+        if (!layer.visible || layer.locked) continue;
+        for (let pi = layer.paths.length - 1; pi >= 0; pi--) {
+          if (bgHidden.has(keyOf(li, pi)) || !inScope(li, pi)) continue;
+          const d = layer.paths[pi];
+          const { anchors } = anchorList(d);
+          // Closest handle hit (if any) vs closest anchor hit: the nearer
+          // wins; with Alt held the anchor always wins (toggle smooth/corner).
+          let bestHandle: { ai: number; kind: "in" | "out"; dist: number } | null = null;
+          for (let ai = 0; ai < anchors.length; ai++) {
+            const a = anchors[ai];
+            if (a.out) { const dd = distPt(sp, a.out); if (dd <= tol && (!bestHandle || dd < bestHandle.dist)) bestHandle = { ai, kind: "out", dist: dd }; }
+            if (a.in) { const dd = distPt(sp, a.in); if (dd <= tol && (!bestHandle || dd < bestHandle.dist)) bestHandle = { ai, kind: "in", dist: dd }; }
+          }
+          const ai = nearestAnchor(d, sp, tol);
+          const aiDist = ai >= 0 ? distPt(sp, anchors[ai].p) : Infinity;
+          if (ai >= 0 && (e.altKey || !bestHandle || aiDist <= bestHandle.dist)) {
+            if (e.altKey) {
+              p.onReplacePath(li, pi, convertAnchorD(d, ai, !isSmoothAt(d, ai)));
+              pointers.current.delete(e.pointerId);
+              return;
+            }
+            anchorDragRef.current = { li, pi, index: ai, kind: "anchor", origD: d, origHandle: { ...anchors[ai].p }, startPt: sp, moved: false };
+            handled = true; break outer;
+          }
+          if (bestHandle) {
+            const a = anchors[bestHandle.ai];
+            anchorDragRef.current = { li, pi, index: bestHandle.ai, kind: bestHandle.kind, origD: d, origHandle: { ...(bestHandle.kind === "out" ? a.out! : a.in!) }, startPt: sp, moved: false };
+            handled = true; break outer;
+          }
+          const seg = nearestSegment(d, sp);
+          if (seg && seg.dist <= tol) {
+            p.onReplacePath(li, pi, splitSegmentD(d, seg.seg, Math.max(0.02, Math.min(0.98, seg.t))));
+            pointers.current.delete(e.pointerId);
+            return;
+          }
+        }
+      }
+      if (handled) {
+        const ad = anchorDragRef.current!;
+        setAnchorPreview({ li: ad.li, pi: ad.pi, d: ad.origD, index: ad.index });
+        mode.current = ad.kind === "anchor" ? "anchorDrag" : "handleDrag";
+        setDragging(true);
+      }
       return;
     }
     if (effTool === "select") {
@@ -455,6 +634,66 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
       setKnifePts((prev) => (prev ? [...prev, now] : [now]));
       return;
     }
+    /* ---- Phase 2 move handling ---- */
+    if (mode.current === "penDrag" && penDragRef.current) {
+      const now = svgPoint(e);
+      const dr = penDragRef.current;
+      if (!dr.moved && distPt(now, dr.start) > 3 * (cur.vw / Math.max(1, cw))) dr.moved = true;
+      if (dr.moved) {
+        setPenAnchors((prev) => {
+          if (!prev) return prev;
+          return prev.map((a, i) => {
+            if (i !== dr.index) return a;
+            const na: Anchor = { p: a.p, out: { ...now } };
+            if (!dr.corner) na.in = { x: 2 * a.p.x - now.x, y: 2 * a.p.y - now.y };
+            return na;
+          });
+        });
+      }
+      return;
+    }
+    if (mode.current === "pencil") {
+      const now = svgPoint(e);
+      const minStep = 1.5 * (cur.vw / Math.max(1, cw));
+      setPencilPts((prev) => {
+        if (!prev) return [now];
+        const last = prev[prev.length - 1];
+        return distPt(now, last) >= minStep ? [...prev, now] : prev;
+      });
+      return;
+    }
+    if (mode.current === "shape") {
+      shapeModsRef.current = { shift: e.shiftKey, alt: e.altKey };
+      setShapeCur(svgPoint(e));
+      return;
+    }
+    if ((mode.current === "anchorDrag" || mode.current === "handleDrag") && anchorDragRef.current) {
+      const now = svgPoint(e);
+      const ad = anchorDragRef.current;
+      const dx = now.x - ad.startPt.x, dy = now.y - ad.startPt.y;
+      if (Math.abs(dx) + Math.abs(dy) > 0.05) ad.moved = true;
+      let d = ad.origD;
+      if (ad.kind === "anchor") {
+        d = moveAnchorD(ad.origD, ad.index, dx, dy);
+      } else {
+        const target: Pt = { x: ad.origHandle.x + dx, y: ad.origHandle.y + dy };
+        d = moveHandleD(ad.origD, ad.index, ad.kind, target);
+        if (!e.altKey) {
+          const { anchors } = anchorList(ad.origD);
+          const a = anchors[ad.index];
+          const other: "in" | "out" = ad.kind === "in" ? "out" : "in";
+          if (a && a[other]) {
+            // Symmetric (smooth) drag: mirror the opposite handle through the anchor.
+            d = moveHandleD(d, ad.index, other, {
+              x: 2 * a.p.x - target.x,
+              y: 2 * a.p.y - target.y,
+            });
+          }
+        }
+      }
+      setAnchorPreview({ li: ad.li, pi: ad.pi, d, index: ad.index });
+      return;
+    }
     if (mode.current === "pan") {
       const prev = (onMove as { _prev?: { x: number; y: number } })._prev;
       if (prev) {
@@ -496,6 +735,28 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
       if (mode.current === "knife" && knifePts && knifePts.length >= 2) {
         p.onKnifeStroke(knifePts);
       }
+      /* ---- Phase 2 commits ---- */
+      if (mode.current === "penDrag") {
+        penDragRef.current = null;
+      }
+      if (mode.current === "pencil" && pencilPts && pencilPts.length >= 2) {
+        const tol = 2 * (cur.vw / Math.max(1, cw));
+        const d = freehandD(pencilPts, Math.max(0.8, tol));
+        if (d) p.onDrawPath(d);
+        setPencilPts(null);
+      }
+      if (mode.current === "shape" && shapeStartRef.current && shapeCur) {
+        const d = shapeDFor(shapeStartRef.current, shapeCur, shapeModsRef.current.shift, shapeModsRef.current.alt);
+        if (d) p.onDrawPath(d);
+        shapeStartRef.current = null;
+        setShapeCur(null);
+      }
+      if ((mode.current === "anchorDrag" || mode.current === "handleDrag") && anchorDragRef.current && anchorPreview) {
+        const ad = anchorDragRef.current;
+        if (ad.moved && anchorPreview.d !== ad.origD) p.onReplacePath(ad.li, ad.pi, anchorPreview.d);
+        anchorDragRef.current = null;
+        setAnchorPreview(null);
+      }
       if (mode.current === "guideNew" && guidePreview) p.onGuideCreate?.(guidePreview.axis, guidePreview.pos);
       if (mode.current === "guideMove" && guidePreview && guideDrag.current?.id && guideDrag.current.from !== undefined && Math.abs(guidePreview.pos - guideDrag.current.from) > 0.01) {
         p.onGuideMove?.(guideDrag.current.id, guidePreview.pos);
@@ -507,6 +768,7 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
       }
       mode.current = null; setDragging(false);
       setBox(null); setLassoPts(null); setKnifePts(null); setDragDelta(null);
+      setPencilPts(null); setShapeCur(null); setAnchorPreview(null); shapeStartRef.current = null; anchorDragRef.current = null;
       setGuidePreview(null); setAbRect(null); setSmart(null);
       guideDrag.current = null; dragBBox.current = null;
       dragStart.current = null; dragKeys.current = [];
@@ -548,9 +810,9 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
     return `${Number.isInteger(n) ? n : n.toFixed(1)}${u}`;
   };
 
-  const cursor = dragging && mode.current !== "move" && mode.current !== "box" && mode.current !== "lasso" && mode.current !== "knife" ? "grabbing"
+  const cursor = dragging && mode.current !== "move" && mode.current !== "box" && mode.current !== "lasso" && mode.current !== "knife" && mode.current !== "pencil" && mode.current !== "shape" && mode.current !== "penDrag" && mode.current !== "anchorDrag" && mode.current !== "handleDrag" ? "grabbing"
     : effTool === "hand" ? "grab" : effTool === "zoom" ? "zoom-in"
-    : effTool === "eraser" || effTool === "knife" || effTool === "lasso" || effTool === "artboard" ? "crosshair" : "default";
+    : effTool === "eraser" || effTool === "knife" || effTool === "lasso" || effTool === "artboard" || effTool === "pen" || effTool === "pencil" || effTool === "rect" || effTool === "ellipse" || effTool === "polygon" || effTool === "star" || effTool === "line" ? "crosshair" : "default";
   const showChecker = !!result && (p.exportTransparent || p.removeBackground);
   const tile = Math.max(6, iw * 0.022);
   const viewBox = `${cur.cx - cur.vw / 2} ${cur.cy - vh / 2} ${cur.vw} ${vh}`;
@@ -560,6 +822,30 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
       style={{ cursor }}
       onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
       onDoubleClick={(e) => {
+        /* Phase 2: pen double-click finishes the open path (drop the dup anchor the 2nd click added) */
+        if (effTool === "pen" && penAnchors) {
+          const dpp = cur.vw / Math.max(1, cw);
+          let arr = penAnchors;
+          if (arr.length >= 2 && distPt(arr[arr.length - 1].p, arr[arr.length - 2].p) < 2 * dpp) arr = arr.slice(0, -1);
+          finishPen(arr, false);
+          return;
+        }
+        /* Phase 2: direct-selection double-click toggles smooth/corner */
+        if (effTool === "direct" && result) {
+          const sp = svgPoint(e);
+          const tol = 7 * (cur.vw / Math.max(1, cw));
+          outer2: for (let li = result.layers.length - 1; li >= 0; li--) {
+            const layer = result.layers[li];
+            if (!layer.visible || layer.locked) continue;
+            for (let pi = layer.paths.length - 1; pi >= 0; pi--) {
+              if (bgHidden.has(keyOf(li, pi)) || !inScope(li, pi)) continue;
+              const d = layer.paths[pi];
+              const ai = nearestAnchor(d, sp, tol);
+              if (ai >= 0) { p.onReplacePath(li, pi, convertAnchorD(d, ai, !isSmoothAt(d, ai))); break outer2; }
+            }
+          }
+          return;
+        }
         {
           const ws2 = p.doc?.workspace;
           if (ws2 && !ws2.guidesLocked && p.onGuideDelete && p.item) {
@@ -633,12 +919,22 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
           {result && result.layers.map((l, li) =>
             l.visible ? (
               <g key={li} fill={l.color}>
-                {l.paths.map((d, di) => {
+                {l.paths.map((d0, di) => {
                   const key = keyOf(li, di);
                   if (bgHidden.has(key)) return null;
+                  const m = p.item?.pathMeta?.[li]?.[di];
+                  const d = anchorPreview && anchorPreview.li === li && anchorPreview.pi === di ? anchorPreview.d : d0;
                   const dim = !!p.activeGroup && metaOf(li, di) !== p.activeGroup;
                   const tr = dragDelta && dragDelta.keys.includes(key) ? `translate(${dragDelta.dx} ${dragDelta.dy})` : undefined;
-                  return <path key={di} d={d} data-layer={li} data-pi={di} opacity={dim ? 0.22 : undefined} transform={tr} />;
+                  const op = ((m?.opacity ?? 1) * (dim ? 0.22 : 1));
+                  return (
+                    <path key={di} d={d} data-layer={li} data-pi={di}
+                      fill={m?.fill ?? undefined}
+                      stroke={m?.stroke ?? "none"}
+                      strokeWidth={m?.strokeWidth ?? 1}
+                      opacity={op < 1 ? op : undefined}
+                      transform={tr} />
+                  );
                 })}
               </g>
             ) : null,
@@ -706,6 +1002,84 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
               fill="none" stroke="#f43f5e" strokeWidth={Math.max(1.2, cur.vw * 0.0012)}
               vectorEffect="non-scaling-stroke" style={{ pointerEvents: "none" }} />
           )}
+          {/* Phase 2 draft previews */}
+          {pencilPts && pencilPts.length > 1 && (
+            <polyline points={pencilPts.map((q) => `${q.x},${q.y}`).join(" ")}
+              fill="none" stroke="#2f7df6" strokeWidth={Math.max(1.4, cur.vw * 0.0012)}
+              vectorEffect="non-scaling-stroke" style={{ pointerEvents: "none" }} />
+          )}
+          {shapeStartRef.current && shapeCur && (() => {
+            const d = shapeDFor(shapeStartRef.current, shapeCur, shapeModsRef.current.shift, shapeModsRef.current.alt);
+            if (!d) return null;
+            const layerColor = result?.layers.find((l) => !l.locked)?.color ?? "#000000";
+            return (
+              <path d={d} fill={p.drawStyle.fill ?? layerColor} fillOpacity={p.drawStyle.opacity}
+                stroke={p.drawStyle.stroke ?? "none"} strokeWidth={p.drawStyle.strokeWidth}
+                style={{ pointerEvents: "none" }} />
+            );
+          })()}
+          {penAnchors && penAnchors.length > 0 && (() => {
+            const dpp = cur.vw / Math.max(1, cw);
+            const hs = Math.max(2.6 * dpp, cur.vw * 0.0022);
+            return (
+              <g style={{ pointerEvents: "none" }}>
+                {penAnchors.length > 1 && (
+                  <path d={anchorsToD(penAnchors, false)} fill="none" stroke="#2f7df6"
+                    strokeWidth={Math.max(1.2, cur.vw * 0.001)} vectorEffect="non-scaling-stroke" />
+                )}
+                {penAnchors.map((a, i) => {
+                  const hl = Math.max(1, cur.vw * 0.0009);
+                  return (
+                    <g key={i}>
+                      {a.in && <line x1={a.p.x} y1={a.p.y} x2={a.in.x} y2={a.in.y} stroke="#2f7df6" strokeWidth={hl} vectorEffect="non-scaling-stroke" />}
+                      {a.out && <line x1={a.p.x} y1={a.p.y} x2={a.out.x} y2={a.out.y} stroke="#2f7df6" strokeWidth={hl} vectorEffect="non-scaling-stroke" />}
+                      {a.in && <circle cx={a.in.x} cy={a.in.y} r={hs * 0.55} fill="#fff" stroke="#2f7df6" strokeWidth={1} vectorEffect="non-scaling-stroke" />}
+                      {a.out && <circle cx={a.out.x} cy={a.out.y} r={hs * 0.55} fill="#fff" stroke="#2f7df6" strokeWidth={1} vectorEffect="non-scaling-stroke" />}
+                      <rect x={a.p.x - hs} y={a.p.y - hs} width={hs * 2} height={hs * 2}
+                        fill={i === 0 ? "#2f7df6" : "#fff"} stroke="#2f7df6" strokeWidth={1} vectorEffect="non-scaling-stroke" />
+                    </g>
+                  );
+                })}
+              </g>
+            );
+          })()}
+          {/* Phase 2: anchors/handles for direct selection on selected paths */}
+          {effTool === "direct" && result && (() => {
+            const dpp = cur.vw / Math.max(1, cw);
+            const hs = Math.max(2.6 * dpp, cur.vw * 0.0022);
+            const keys = new Set<string>([...p.selected]);
+            if (anchorPreview) keys.add(keyOf(anchorPreview.li, anchorPreview.pi));
+            if (keys.size === 0) return null;
+            return (
+              <g style={{ pointerEvents: "none" }}>
+                {[...keys].map((key) => {
+                  const [li, pi] = key.split(".").map(Number);
+                  const isPrev = anchorPreview && anchorPreview.li === li && anchorPreview.pi === pi;
+                  const d = isPrev ? anchorPreview.d : result.layers[li]?.paths[pi];
+                  if (!d) return null;
+                  const { anchors } = anchorList(d);
+                  const hl = Math.max(1, cur.vw * 0.0009);
+                  return (
+                    <g key={key}>
+                      {anchors.map((a, ai) => {
+                        const active = isPrev && anchorPreview.index === ai;
+                        return (
+                          <g key={ai}>
+                            {a.in && <line x1={a.p.x} y1={a.p.y} x2={a.in.x} y2={a.in.y} stroke="#0891b2" strokeWidth={hl} vectorEffect="non-scaling-stroke" />}
+                            {a.out && <line x1={a.p.x} y1={a.p.y} x2={a.out.x} y2={a.out.y} stroke="#0891b2" strokeWidth={hl} vectorEffect="non-scaling-stroke" />}
+                            {a.in && <circle cx={a.in.x} cy={a.in.y} r={hs * 0.55} fill="#fff" stroke="#0891b2" strokeWidth={1} vectorEffect="non-scaling-stroke" />}
+                            {a.out && <circle cx={a.out.x} cy={a.out.y} r={hs * 0.55} fill="#fff" stroke="#0891b2" strokeWidth={1} vectorEffect="non-scaling-stroke" />}
+                            <rect x={a.p.x - hs} y={a.p.y - hs} width={hs * 2} height={hs * 2}
+                              fill={active ? "#2f7df6" : "#fff"} stroke="#0891b2" strokeWidth={1} vectorEffect="non-scaling-stroke" />
+                          </g>
+                        );
+                      })}
+                    </g>
+                  );
+                })}
+              </g>
+            );
+          })()}
           {p.showOriginal && result && (
             <g stroke="#2f7df6" strokeWidth={cur.vw * 0.0018}>
               <line x1={iw * wipe} y1={-ih * 0.05} x2={iw * wipe} y2={ih * 1.05} />
@@ -768,6 +1142,9 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
           <BarBtn label={p.t.group} onClick={p.onGroupSel} />
           <BarBtn label={p.t.ungroup} onClick={p.onUngroupSel} />
           <BarBtn label={p.t.separateObjects} onClick={p.onSeparateSel} />
+          {!p.isolatedGroup && p.onIsolateSel && <BarBtn label={p.t.isolateGroup} onClick={p.onIsolateSel} />}
+          {p.onSimplifySel && <BarBtn label={p.t.simpSimplify} onClick={p.onSimplifySel} />}
+          {p.onStraightenSel && <BarBtn label={p.t.simpStraighten} onClick={p.onStraightenSel} />}
           <button className="vs-touch min-h-[36px] px-3 rounded-full text-sm font-medium whitespace-nowrap flex-none text-white"
             style={{ background: "var(--danger)" }} onClick={p.onDeleteSel}>{p.t.delete}</button>
         </div>
@@ -776,6 +1153,14 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
       {p.item?.status === "tracing" && (
         <div className="absolute top-3 left-1/2 -translate-x-1/2 vs-busy vs-panel border vs-line rounded-full px-4 h-9 grid place-items-center text-sm shadow-lg z-10">
           {p.t.tracing}
+        </div>
+      )}
+      {p.isolatedGroup && p.onExitIsolation && (
+        <div data-vs-ui className="absolute top-12 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 vs-panel border vs-line rounded-full px-3 py-1.5 shadow-lg text-sm">
+          <span className="whitespace-nowrap">{p.t.isolating}</span>
+          <button className="vs-touch px-3 min-h-[32px] rounded-full vs-accent font-medium whitespace-nowrap" onClick={p.onExitIsolation}>
+            {p.t.exitIsolation}
+          </button>
         </div>
       )}
       {p.item?.status === "error" && (

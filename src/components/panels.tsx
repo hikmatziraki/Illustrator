@@ -1,8 +1,60 @@
+import { useState } from "react";
 import type { Dict } from "../lib/i18n";
 import type { ColorLayer, TraceSettings } from "../lib/types";
 import { PRESET_LABELS, PRESET_ORDER } from "../lib/presets";
 import { IconEye, IconEyeOff, IconDownload, IconArchive, IconX, IconUpload, IconImage, IconSparkles, IconLock, IconUnlock, IconChevronUp, IconChevronDown, IconSplit, IconTrash } from "./icons";
-import { ARTBOARD_PRESETS, presetSizePx, formatLen, unitFactor, activeArtboard, type Doc, type Units, type AlignMode } from "../lib/doc";
+import { ARTBOARD_PRESETS, presetSizePx, formatLen, unitFactor, activeArtboard, type Doc, type Units, type AlignMode, type DrawStyle, type PathStylePatch } from "../lib/doc";
+
+/** Number field that commits on blur/Enter (so typing isn't fought by re-renders). */
+function NumField({ label, value, min, max, step = 1, onCommit }: {
+  label: string; value: number; min?: number; max?: number; step?: number; onCommit: (v: number) => void;
+}) {
+  const [txt, setTxt] = useState<string | null>(null);
+  const commit = () => {
+    if (txt === null) return;
+    const v = Number(txt);
+    if (Number.isFinite(v)) {
+      let vv = v;
+      if (min !== undefined) vv = Math.max(min, vv);
+      if (max !== undefined) vv = Math.min(max, vv);
+      onCommit(step < 1 ? Math.round(vv * 100) / 100 : Math.round(vv));
+    }
+    setTxt(null);
+  };
+  return (
+    <label className="block">
+      <span className="text-xs vs-dim">{label}</span>
+      <input type="number" className="w-full h-10 rounded-lg border vs-line vs-panel2 px-2.5 text-sm bg-transparent outline-none focus:border-[var(--accent)] tabular-nums"
+        value={txt ?? value} step={step} aria-label={label}
+        onChange={(e) => setTxt(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => { if (e.key === "Enter") { commit(); (e.target as HTMLInputElement).blur(); } }} />
+    </label>
+  );
+}
+
+/** Color swatch with an explicit "None" state. value null = None. */
+function ColorField({ label, value, noneLabel, onChange }: {
+  label: string; value: string | null; noneLabel: string; onChange: (v: string | null) => void;
+}) {
+  const none = value === null || value === "none";
+  return (
+    <div>
+      <div className="text-xs vs-dim mb-1">{label}</div>
+      <div className="flex items-center gap-2">
+        <label className="relative w-10 h-10 rounded-lg border vs-line flex-none cursor-pointer overflow-hidden vs-checker"
+          style={{ background: none ? undefined : value! }} title={label}>
+          <input type="color" value={none ? "#000000" : value!} aria-label={label}
+            onChange={(e) => onChange(e.target.value.toUpperCase())}
+            className="absolute inset-0 opacity-0 cursor-pointer w-full h-full" />
+        </label>
+        <button type="button" className={`vs-touch min-h-9 px-3 rounded-lg border text-sm ${none ? "vs-accent font-medium" : "vs-line vs-panel2"}`}
+          aria-pressed={none} onClick={() => onChange(null)}>{noneLabel}</button>
+        <span className="text-xs vs-dim tabular-nums">{none ? noneLabel : value}</span>
+      </div>
+    </div>
+  );
+}
 
 function Slider({ label, value, min, max, step = 1, onChange, disabled, fmt }: {
   label: string; value: number; min: number; max: number; step?: number;
@@ -219,12 +271,24 @@ export function QueueBar({ t, items, activeId, onSelect, onRemove, onAdd }: {
 
 const numInputCls = "w-full h-10 rounded-lg border vs-line vs-panel2 px-2 bg-transparent outline-none focus:border-[var(--accent)] text-sm tabular-nums";
 
-export function PropertiesPanel({ t, doc, selectionCount, selectionDims, onSetTitle, onSetUnits, onUpdateArtboard, onToggleWs }: {
+export interface ShapeParams { polygonSides: number; starPoints: number; starInner: number }
+export interface SelTransform { x: number; y: number; w: number; h: number }
+
+export function PropertiesPanel({ t, doc, selectionCount, selectionDims, onSetTitle, onSetUnits, onUpdateArtboard, onToggleWs,
+  drawStyle, onDrawStyle, shapeParams, onShapeParams, selStyle, onApplyStyle, selTransform, onTransformSel }: {
   t: Dict; doc: Doc | null; selectionCount: number; selectionDims?: string;
   onSetTitle: (v: string) => void;
   onSetUnits: (u: Units) => void;
   onUpdateArtboard: (patch: { name?: string; x?: number; y?: number; w?: number; h?: number }) => void;
   onToggleWs: (k: "rulers" | "gridShow" | "snapGrid" | "snapPoint" | "smartGuides" | "guidesLocked") => void;
+  drawStyle?: DrawStyle;
+  onDrawStyle?: (s: DrawStyle) => void;
+  shapeParams?: ShapeParams;
+  onShapeParams?: (s: ShapeParams) => void;
+  selStyle?: { fill: string | null; stroke: string | null; strokeWidth: number; opacity: number } | null;
+  onApplyStyle?: (patch: PathStylePatch) => void;
+  selTransform?: SelTransform | null;
+  onTransformSel?: (patch: { x?: number; y?: number; w?: number; h?: number; rotateDeg?: number }) => void;
 }) {
   if (!doc) return <div className="p-4 text-sm vs-dim">{t.noResult}</div>;
   const ab = activeArtboard(doc);
@@ -289,6 +353,74 @@ export function PropertiesPanel({ t, doc, selectionCount, selectionDims, onSetTi
         <Toggle label={t.smartGuides} on={ws.smartGuides} onChange={() => onToggleWs("smartGuides")} />
         <Toggle label={t.lockGuides} on={ws.guidesLocked} onChange={() => onToggleWs("guidesLocked")} />
       </div>
+
+      {drawStyle && onDrawStyle && (
+        <div>
+          <div className="text-xs vs-dim mb-2">{t.drawDefaults}</div>
+          <div className="space-y-3">
+            <ColorField label={t.fillLabel} value={drawStyle.fill} noneLabel={t.fillNone}
+              onChange={(v) => onDrawStyle({ ...drawStyle, fill: v })} />
+            <ColorField label={t.strokeLabel} value={drawStyle.stroke} noneLabel={t.fillNone}
+              onChange={(v) => onDrawStyle({ ...drawStyle, stroke: v })} />
+            <Slider label={t.strokeWidthLabel} value={drawStyle.strokeWidth} min={0.5} max={40} step={0.5}
+              onChange={(v) => onDrawStyle({ ...drawStyle, strokeWidth: v })} fmt={(v) => `${v}`} />
+            <Slider label={t.opacityLabel} value={drawStyle.opacity} min={0.05} max={1} step={0.05}
+              onChange={(v) => onDrawStyle({ ...drawStyle, opacity: Math.round(v * 100) / 100 })} fmt={(v) => `${Math.round(v * 100)}%`} />
+          </div>
+          <p className="text-[11px] vs-dim mt-2 leading-relaxed">{t.penHint}</p>
+          <p className="text-[11px] vs-dim mt-1 leading-relaxed">{t.shapeHint}</p>
+          <p className="text-[11px] vs-dim mt-1 leading-relaxed">{t.directHint}</p>
+        </div>
+      )}
+
+      {shapeParams && onShapeParams && (
+        <div>
+          <div className="grid grid-cols-3 gap-2">
+            <NumField label={t.polygonSides} value={shapeParams.polygonSides} min={3} max={64}
+              onCommit={(v) => onShapeParams({ ...shapeParams, polygonSides: v })} />
+            <NumField label={t.starPoints} value={shapeParams.starPoints} min={3} max={32}
+              onCommit={(v) => onShapeParams({ ...shapeParams, starPoints: v })} />
+            <NumField label={`${t.starInner} %`} value={shapeParams.starInner} min={5} max={95}
+              onCommit={(v) => onShapeParams({ ...shapeParams, starInner: v })} />
+          </div>
+        </div>
+      )}
+
+      {selStyle && onApplyStyle && selectionCount > 0 && (
+        <div>
+          <div className="text-xs vs-dim mb-2">{t.appearance} · {selectionCount} {t.selectedN}</div>
+          <div className="space-y-3">
+            <ColorField label={t.fillLabel} value={selStyle.fill} noneLabel={t.fillNone}
+              onChange={(v) => onApplyStyle({ fill: v })} />
+            <ColorField label={t.strokeLabel} value={selStyle.stroke} noneLabel={t.fillNone}
+              onChange={(v) => onApplyStyle({ stroke: v })} />
+            <Slider label={t.strokeWidthLabel} value={selStyle.strokeWidth} min={0.5} max={40} step={0.5}
+              onChange={(v) => onApplyStyle({ strokeWidth: v })} fmt={(v) => `${v}`} />
+            <Slider label={t.opacityLabel} value={selStyle.opacity} min={0.05} max={1} step={0.05}
+              onChange={(v) => onApplyStyle({ opacity: Math.round(v * 100) / 100 })} fmt={(v) => `${Math.round(v * 100)}%`} />
+          </div>
+        </div>
+      )}
+
+      {selTransform && onTransformSel && selectionCount > 0 && (
+        <div>
+          <div className="text-xs vs-dim mb-2">{t.transformPanel} · {selectionCount} {t.selectedN}</div>
+          <div className="grid grid-cols-2 gap-2">
+            <NumField label={`X (${doc.units})`} value={toDisp(selTransform.x)}
+              onCommit={(v) => onTransformSel({ x: fromDisp(v) })} />
+            <NumField label={`Y (${doc.units})`} value={toDisp(selTransform.y)}
+              onCommit={(v) => onTransformSel({ y: fromDisp(v) })} />
+            <NumField label={`W (${doc.units})`} value={toDisp(selTransform.w)} min={1}
+              onCommit={(v) => onTransformSel({ w: fromDisp(v) })} />
+            <NumField label={`H (${doc.units})`} value={toDisp(selTransform.h)} min={1}
+              onCommit={(v) => onTransformSel({ h: fromDisp(v) })} />
+          </div>
+          <div className="mt-2">
+            <NumField label={`${t.rotateDeg} (${t.apply})`} value={0} step={1}
+              onCommit={(v) => onTransformSel({ rotateDeg: v })} />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

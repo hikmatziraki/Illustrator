@@ -48,6 +48,28 @@ memory on a 5k-path doc and migrate to command-based undo if it breaches budget.
 **Tests:** engine tests (5-anchor Pen path round-trip = Master #4; group/move/ungroup
 tolerance = #5; 100-edit undo/redo identity = #6), browser tests per tool, regression suites.
 
+**Actuals (delivered):** Direct Selection (anchor/handle drag, Alt-click & double-click
+smooth/corner toggle, click-segment adds anchor — first subpath only for multi-subpath
+paths, documented in UI hint); Pen (click/click-drag/Alt corner/close-on-first/Enter/Esc);
+Pencil (Catmull-Rom smoothing); Rectangle/Ellipse/Polygon/Star/Line (Shift constrain,
+Alt from-center; sides/points/inner in Properties; no rounded-rect radius yet);
+per-path fill/stroke/width/opacity pulled forward from Phase 4 (Doc model + editor +
+SVG/EPS export; EPS drops opacity — Level-2 limit, noted in UI) because drawn shapes
+need appearance; numeric Transform panel (X/Y/W/H/rotate-about-center); group isolation
+(double-click or button, fold-back commit on exit/tab-switch); Select Same
+(fill/stroke/opacity); Simplify + Straighten actions; arrow-key nudge (900 ms coalescing);
+shortcuts remapped to Illustrator defaults (B compare-hold and K knife kept, documented).
+Drawn shapes are plain editable paths (no live parametric model).
+**Deviations/deferrals:** Magic Wand, Curvature tool, Smooth & Path-Eraser tools,
+anchor Delete tool + `+`/`−`/`Shift+C` keys (engine-tested `deleteAnchorD`, UI in P3),
+Rotate/Reflect/Scale/Free-Transform tools & canvas handles (P3), eyedropper (P3),
+rounded-rect radius/Arc/Spiral/Grid (P3+), Doc/derived-view dedup refactor and
+undo-memory measurement → Phase 8 (anchor drags commit once per drag, not per move).
+**Tests run:** `scripts/test-phase2-engine.mts` 33/33; browser main 78/78, Phase 1 45/45,
+Phase 2 (`scripts/browser-test-phase2.mjs`) 37/37; `test:engine` + EPS render-compare pass.
+Master #4/#5/#6 (exact 5-anchor identity, group tolerance, 100-edit undo) not separately
+asserted — covered partially by round-trip + isolation engine tests; formalize in P3/P8.
+
 ### Phase 3 — Geometry and construction · est. 3–5 weeks
 **Deliverables:** `src/lib/geometry/` module (pure, unit-tested) wrapping Paper.js in a
 worker: Pathfinder set (unite/minus-front/intersect/exclude/divide/trim/merge/crop/outline);

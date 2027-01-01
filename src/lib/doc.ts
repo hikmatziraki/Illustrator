@@ -22,6 +22,11 @@ export interface DocPath {
   group: string | null;
   locked?: boolean;
   visible?: boolean;
+  /** Per-path appearance (Phase 2). Absent = layer color + full opacity. */
+  fill?: string;
+  stroke?: string;
+  strokeWidth?: number;
+  opacity?: number;
 }
 
 export interface DocLayer {
@@ -186,7 +191,9 @@ export function docToView(doc: Doc): DocView {
   const keyOfId = new Map<string, string>();
   doc.layers.forEach((l, li) => {
     layers.push({ color: l.color, name: l.name, visible: l.visible, locked: l.locked, paths: l.paths.map((p) => p.d) });
-    pathMeta.push(l.paths.map((p) => ({ group: p.group })));
+    pathMeta.push(l.paths.map((p) => ({
+      group: p.group, fill: p.fill, stroke: p.stroke, strokeWidth: p.strokeWidth, opacity: p.opacity,
+    })));
     ids.push(l.paths.map((p) => p.id));
     l.paths.forEach((p, pi) => {
       keyOfId.set(p.id, `${li}.${pi}`);
@@ -258,7 +265,7 @@ export function duplicatePaths(doc: Doc, ids: Set<string>): { doc: Doc; newIds: 
     const copies: DocPath[] = [];
     for (const p of l.paths) {
       if (ids.has(p.id)) {
-        const c: DocPath = { id: `p${++out.seq}`, d: p.d, group: p.group };
+        const c: DocPath = { id: `p${++out.seq}`, d: p.d, group: p.group, fill: p.fill, stroke: p.stroke, strokeWidth: p.strokeWidth, opacity: p.opacity };
         copies.push(c);
         newIds.add(c.id);
       }
@@ -289,7 +296,7 @@ export function replacePaths(
       changed = true;
       const pids: string[] = [];
       for (const d of pieces) {
-        const np: DocPath = { id: `p${++out.seq}`, d, group: p.group, locked: p.locked, visible: p.visible };
+        const np: DocPath = { id: `p${++out.seq}`, d, group: p.group, locked: p.locked, visible: p.visible, fill: p.fill, stroke: p.stroke, strokeWidth: p.strokeWidth, opacity: p.opacity };
         pids.push(np.id);
         next.push(np);
       }
@@ -543,4 +550,145 @@ export function parseDoc(json: string): Doc | null {
   } catch {
     return null;
   }
+}
+
+/* ---------- Phase 2: per-path styles, replace-in-place, isolated editing, draw defaults ---------- */
+
+export interface PathStylePatch {
+  fill?: string | null;
+  stroke?: string | null;
+  strokeWidth?: number;
+  opacity?: number;
+}
+
+/** Set per-path style fields (null clears → falls back to layer color). */
+export function updatePathStyles(doc: Doc, ids: string[], patch: PathStylePatch): Doc {
+  if (!ids.length) return doc;
+  const set = new Set(ids);
+  return {
+    ...doc,
+    layers: doc.layers.map((l) => {
+      if (!l.paths.some((p) => set.has(p.id))) return l;
+      return {
+        ...l,
+        paths: l.paths.map((p) => {
+          if (!set.has(p.id)) return p;
+          const np = { ...p };
+          if (patch.fill !== undefined) np.fill = patch.fill ?? undefined;
+          if (patch.stroke !== undefined) np.stroke = patch.stroke ?? undefined;
+          if (patch.strokeWidth !== undefined) np.strokeWidth = patch.strokeWidth;
+          if (patch.opacity !== undefined) np.opacity = patch.opacity;
+          return np;
+        }),
+      };
+    }),
+  };
+}
+
+/** Replace a path's geometry in place (same id/layer/group/style). */
+export function replacePathD(doc: Doc, id: string, d: string): Doc {
+  return {
+    ...doc,
+    layers: doc.layers.map((l) =>
+      l.paths.some((p) => p.id === id)
+        ? { ...l, paths: l.paths.map((p) => (p.id === id ? { ...p, d } : p)) }
+        : l,
+    ),
+  };
+}
+
+/** Move a path to a new layer (appended — top of the target stack;
+ *  later in the array paints on top). */
+export function movePathToLayer(doc: Doc, id: string, targetLayerId: string): Doc {
+  const srcL = doc.layers.find((l) => l.paths.some((p) => p.id === id));
+  const dst = doc.layers.find((l) => l.id === targetLayerId);
+  if (!srcL || !dst || srcL.id === dst.id) return doc;
+  const path = srcL.paths.find((p) => p.id === id)!;
+  return {
+    ...doc,
+    layers: doc.layers.map((l) => {
+      if (l.id === srcL.id) return { ...l, paths: l.paths.filter((p) => p.id !== id) };
+      if (l.id === dst.id) return { ...l, paths: [...l.paths, path] };
+      return l;
+    }),
+  };
+}
+
+/**
+ * Isolated editing of a group: return a doc containing ONLY the group's
+ * paths editable (visible, unlocked); other layers hidden/locked.
+ * Commit back with `commitIsolatedDoc`.
+ */
+export function buildIsolatedDoc(doc: Doc, groupId: string): Doc {
+  if (!(groupId in doc.groups)) return doc;
+  const inGroup = (p: DocPath) => p.group === groupId;
+  return {
+    ...doc,
+    layers: doc.layers.map((l) => ({
+      ...l,
+      visible: l.paths.some(inGroup) && l.visible,
+      locked: !l.paths.some(inGroup),
+      paths: l.paths.map((p) => (inGroup(p) ? { ...p, visible: true, locked: false } : p)),
+    })),
+  };
+}
+
+/**
+ * Take an isolated-edited doc and rebuild the full doc: group paths take
+ * their edited geometry/styles; group paths deleted while isolated are
+ * removed; everything else keeps its original state.
+ */
+export function commitIsolatedDoc(origDoc: Doc, groupId: string, edited: Doc): Doc {
+  if (!(groupId in origDoc.groups)) return origDoc;
+  const editedPaths = new Map<string, DocPath>();
+  edited.layers.forEach((l) => l.paths.forEach((p) => editedPaths.set(p.id, p)));
+  const layers = origDoc.layers.map((l) => ({
+    ...l,
+    paths: l.paths.flatMap((p): DocPath[] => {
+      if (p.group !== groupId) return [p];
+      const ep = editedPaths.get(p.id);
+      if (!ep) return []; // deleted while isolated
+      return [{ ...p, d: ep.d, fill: ep.fill, stroke: ep.stroke, strokeWidth: ep.strokeWidth, opacity: ep.opacity }];
+    }),
+  }));
+  return { ...origDoc, layers };
+}
+
+export interface DrawStyle {
+  fill: string | null;
+  stroke: string | null;
+  strokeWidth: number;
+  opacity: number;
+}
+
+export const defaultDrawStyle = (): DrawStyle => ({
+  fill: null, stroke: null, strokeWidth: 2, opacity: 1,
+});
+
+/** Insert a new path into the first unlocked layer (or the top layer),
+ *  with the given style. A layerless (blank) doc gets a default layer so
+ *  drawing never silently no-ops. Returns new doc + path id. */
+export function insertPath(doc: Doc, d: string, style: DrawStyle): { doc: Doc; id: string } {
+  if (!doc.layers.length) {
+    doc = {
+      ...doc,
+      layers: [{ id: `l1-${doc.seq + 1}`, color: "#000000", name: "Layer 1", visible: true, paths: [] }],
+      seq: doc.seq + 1,
+    };
+  }
+  const target = doc.layers.find((l) => !l.locked) ?? doc.layers[0];
+  const id = `p${doc.seq + 1}`;
+  const np: DocPath = { id, d, group: null };
+  if (style.fill) np.fill = style.fill;
+  if (style.stroke) np.stroke = style.stroke;
+  if (style.strokeWidth !== 2) np.strokeWidth = style.strokeWidth;
+  if (style.opacity !== 1) np.opacity = style.opacity;
+  return {
+    id,
+    doc: {
+      ...doc,
+      layers: doc.layers.map((l) => (l.id === target.id ? { ...l, paths: [...l.paths, np] } : l)),
+      seq: doc.seq + 1,
+    },
+  };
 }

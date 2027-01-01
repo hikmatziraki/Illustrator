@@ -150,27 +150,29 @@ interface ImageNode{ kind:'image'; id; src (objectURL/blob ref); transform }
 
 ## 4. Tools (Illustrator parity)
 
-HAVE today: Selection, Hand, Zoom, Lasso (as `L`), Knife (`K`), Magic Eraser
-(click-delete). Shortcut deviations to fix in Phase 2: ours `E`=eraser,
-`B`=hold-to-compare, `L`=lasso vs Illustrator `E`=Free Transform, `B`=Brush,
-`L`=Ellipse, `Q`=Lasso. Changing keys is user-visible — noted in §11.
+HAVE today (Phase 2 delivered): Selection, Direct Selection, Hand, Zoom,
+Lasso, Knife, Magic Eraser, Pen, Pencil, Rectangle, Ellipse, Polygon, Star,
+Line. Shortcut remap done in Phase 2 to Illustrator defaults: `A`=Direct,
+`P`=Pen, `N`=Pencil, `M`=Rectangle, `L`=Ellipse, `Q`=Lasso, `Shift+E`=Eraser,
+`Shift+O`=Artboard, `\`=Line. Still ours by design: `B`=hold-to-compare
+(Illustrator `B`=Brush — no brush tool until Phase 7), `K`=Knife.
 
 | Tool | Status | Phase / notes |
 |---|---|---|
-| Selection `V`, Direct Selection `A`, Group Selection | Existing — verified / Phase 2 / Phase 2 | anchor editing is the big one |
-| Magic Wand `Y`, Select Same | Phase 2 | tolerance-based fill/stroke pick |
-| Lasso `Q` (move ours `L`→`Q`) | Partial — freeform select exists on `L` (verified as lasso); full tool + `Q` remap Phase 2 |
-| Pen `P` + Add/Convert/Delete anchor (`+`/`−`/`Shift+C`) | Phase 2 | anchor drag handles via Doc path editing ops |
-| Curvature tool | Phase 2 (after Pen) | click-point-to-point curves |
-| Pencil `N`, Smooth, Path Eraser | Phase 2 | freehand → smoothed paths (simplify kernel) |
-| Paintbrush `B`, Blob Brush `Shift+B` | Phase 2 (basic) / Phase 7 (brush systems) | calligraphic/scatter presets basic; pressure via PointerEvent (Chrome) |
-| Eraser `Shift+E` | Partial — current = click-delete/punch path (verified); stroke-erases-segments Phase 2 |
+| Selection `V`, Direct Selection `A`, Group Selection | Existing — verified / Implemented Phase 2 (verified B-Phase2) / Implemented Phase 2 as group isolation (double-click) | direct: anchor+handle drag, Alt-click/double-click toggles smooth/corner, click segment adds anchor; multi-subpath edit limited to first subpath (documented) |
+| Magic Wand `Y`, Select Same | Magic Wand Phase 3 / Select Same Implemented Phase 2 (Fill/Stroke/Opacity via Select menu; effective values, no tolerance) | wand needs tolerance pick UI |
+| Lasso `Q` | Implemented — verified (remapped `L`→`Q` in Phase 2) |
+| Pen `P` + Add/Convert/Delete anchor | Pen Implemented Phase 2 (click/click-drag curves, Alt-click corner, close on first anchor, Enter finish, Esc cancel; verified) / add-anchor via segment click (Direct) / Delete-anchor + keyboard `+`/`−`/`Shift+C`: engine-tested, no UI yet → Phase 3 | convert-anchor via Alt-click (Direct) exists |
+| Curvature tool | Not implemented — Phase 3 candidate | click-point-to-point curves |
+| Pencil `N`, Smooth, Path Eraser | Pencil Implemented Phase 2 (freehand → Catmull-Rom smoothed; verified) / Smooth + Path Eraser: not implemented |
+| Paintbrush `B`, Blob Brush `Shift+B` | Phase 7 (brush systems; basic brush deferred, not in Phase 2) | calligraphic/scatter presets; pressure via PointerEvent (Chrome) |
+| Eraser `Shift+E` | Partial — click-delete/punch path (verified; remapped to `Shift+E` Phase 2); stroke-erases-segments not implemented |
 | Scissors `C`, Knife | Partial — knife Existing — verified (slices); scissors (split at point) Phase 3 |
 | Shape Builder `Shift+M`, Live Paint `K` | Phase 3 / Phase 7 | needs robust intersections (Paper.js) — Live Paint risky, spike-gated in Phase 7 |
-| Line `\\`, Rectangle `M`, Rounded Rect, Ellipse `L`, Polygon, Star, Arc, Spiral, Grid tools | Phase 2 | parametric shapes as paths (editable params in Properties) |
-| Rotate `R`, Reflect `O`, Scale `S`, Shear, Free Transform `E` | Phase 2 | handles + numeric dialog |
+| Line `\\`, Rectangle `M`, Rounded Rect, Ellipse `L`, Polygon, Star, Arc, Spiral, Grid tools | Line/Rectangle/Ellipse/Polygon/Star Implemented Phase 2 (verified; Shift constrains, Alt from-center; sides/points/inner in Properties) / Rounded-rect radius param, Arc, Spiral, Grid: not implemented | shapes are plain editable paths (no live parametric params after creation) |
+| Rotate `R`, Reflect `O`, Scale `S`, Shear, Free Transform `E` | Partial Phase 2 — numeric Transform panel (X/Y/W/H + rotate-about-center, verified); Rotate/Reflect/Scale tools & on-canvas handles: Phase 3 |
 | Width tool `Shift+W` | Phase 4 | variable-width strokes (convert to outlines on expand) |
-| Gradient `G`, Eyedropper `I` | Phase 4 / Phase 2 | eyedropper easy; gradient editor Phase 4 |
+| Gradient `G`, Eyedropper `I` | Phase 4 / Phase 3 (not in Phase 2 scope) | gradient editor Phase 4 |
 | Symbol Sprayer set, Perspective Grid, Flare | Phase 7 / Out of scope (perspective grid) / Out of scope (flare) | symbols as `<use>` possible |
 | Touch Type, Column Graph | Phase 5 / Out of scope (business-charting tools not planned) |
 | Artboard `Shift+O` | Existing — verified | panel flow verified (B45); drag-create implemented, unverified |
@@ -182,16 +184,16 @@ HAVE today: Selection, Hand, Zoom, Lasso (as `L`), Knife (`K`), Magic Eraser
 | Panel | Status | Notes |
 |---|---|---|
 | Image Trace | Existing — verified | presets/sliders/AI/flood-fill; traced paths land directly in the Doc |
-| Layers | Existing — verified | recolor/rename/reorder/lock/eye; layer CRUD + tree/isolation in Phase 2 |
+| Layers | Existing — verified | recolor/rename/reorder/lock/eye; group isolation delivered Phase 2; layer CRUD + tree Phase 3 |
 | Export | Existing — verified | transparent toggle, SVG/EPS/PNG/ZIP, parts ZIP; PDF Phase 6, EPS-flatten warnings Phase 4/6 |
-| Properties (contextual) | Existing — verified | delivered Phase 1 (doc/artboard/workspace/selection); transform fields Phase 2 |
+| Properties (contextual) | Existing — verified | doc/artboard/workspace/selection (Phase 1) + Draw defaults, shape params, Appearance (per-path fill/stroke/width/opacity), Transform X/Y/W/H/rotate (Phase 2, verified) |
 | Color (HEX/RGB/HSB sliders + picker) | Phase 4 | |
 | Swatches | Phase 4 | document swatches + own libraries; Adobe/IPTC built-in libraries not possible in this browser context (proprietary data) |
 | Stroke (weight/dash/caps/joins/arrowheads/profiles) | Phase 4 | width profiles Phase 4 (kernel support Phase 3) |
 | Gradient | Phase 4 | linear/radial + stops; gradient mesh not possible in this browser context as editable mesh (not planned) |
 | Transparency (opacity + blend modes) | Phase 4 | screen blend modes via SVG/CSS; EPS flatten warns (Phase 4/6) |
 | Appearance (live stack list) | Phase 4 | effects as filter nodes |
-| Align + Transform (numeric) | Existing — unverified (Align, Phase 1) / Phase 2 (numeric Transform) | |
+| Align + Transform (numeric) | Align Existing (Phase 1) / numeric Transform Implemented Phase 2 (verified) |
 | Pathfinder | Phase 3 | Paper.js booleans |
 | Character / Paragraph | Phase 5 | |
 | Artboards | Existing — verified | list/add/delete/presets (B45); reorder in Phase 2 |
@@ -279,7 +281,7 @@ Existing — verified by viewBox design.
 | `Ctrl+D` Duplicate | Interceptable | Use |
 | `Ctrl+S` Save, `Ctrl+P` Print | Interceptable | Use |
 | `Ctrl+Y` Outline, `Ctrl+U` Smart Guides, `Ctrl+;` Guides, `Ctrl+8/7` compound/mask, `Ctrl+J` Join | Interceptable | Use |
-| Our current `E` Eraser, `B` Compare-hold, `L` Lasso, `K` Knife | Differ from Illustrator (`E` Free Transform, `B` Brush, `Q` Lasso, `Shift+E` Eraser, `Shift+M` Shape Builder) | Phase 2 remaps to Illustrator defaults; compare-hold moves to `B`→ alt key (TBD with approval) |
+| Former `E` Eraser, `L` Lasso (pre-Phase-2) | Differed from Illustrator | **Remapped in Phase 2**: Eraser `Shift+E`, Lasso `Q`, Ellipse `L`, Rectangle `M`, Direct `A`, Pen `P`, Pencil `N`, Line `\`. Kept by design: `B` compare-hold (no Brush until Phase 7), `K` Knife (ours; Illustrator `K` = Live Paint Bucket, Phase 7 spike) |
 
 ## 12. License ledger (verified on npm registry, 2027-01-01)
 
@@ -315,8 +317,15 @@ panels · `Ctrl+N/W/T` shortcuts · guaranteed Adobe Stock acceptance
 
 - **Phase 1 Document foundation** — delivered at `987a712` (Doc model, menus,
   panels, rulers/guides/grid, artboards/tabs, autosave+recovery, undo 500).
-- **Phase 2 Core drawing/editing**: direct selection/anchors, Pen, shapes, Pencil,
-  transforms, isolation, Select-Same, shortcut remap.
+- **Phase 2 Core drawing/editing** — delivered (this commit): direct selection/
+  anchors, Pen, Pencil, Rectangle/Ellipse/Polygon/Star/Line, per-path
+  fill/stroke/width/opacity (Doc model + SVG/EPS export), numeric Transform
+  panel, group isolation, Select Same (fill/stroke/opacity), Simplify/
+  Straighten actions, shortcut remap. Verified: engine 33/33, browser
+  main 78/78 + Phase 1 45/45 + Phase 2 36/36, EPS render-compare pass.
+  Deferred within scope: Magic Wand, Curvature, Smooth/Path Eraser tools,
+  transform tool handles (Rotate/Scale/Reflect), rounded-rect radius,
+  multi-subpath anchor editing (first subpath only).
 - **Phase 3 Geometry/construction**: Paper.js worker kernel — Pathfinder set,
   compound/clipping, Join/Average/Offset/Outline Stroke/Simplify, Shape Builder, Blend→P7.
 - **Phase 4 Appearance**: fill/stroke/gradient/pattern systems, color/swatches/
@@ -341,5 +350,5 @@ PASS/FAIL/NOT TESTED + known bugs, then **wait for your approval**.
 - EPS vs Adobe Illustrator 10 itself: untested (conservative Level-2 subset; validated via Ghostscript-WASM in Steps 1–2 + own renderer since).
 - Trace space caps at 1600 px long side (Stock preset, Phase 6, must raise this).
 - Ctrl+O file-chooser: one observed headless flake in suite (passes isolated + with retry); kept visible in test info.
-- Undo: Doc snapshots cap 500 (Phase 1). Suspected memory risk on very large docs (deep clones) — see `AUDIT.md` §4; measure in Phase 2.
+- Undo: Doc snapshots cap 500 (Phase 1). Suspected memory risk on very large docs (deep clones) — see `AUDIT.md` §4; Phase 2 added per-op commits during anchor drags (one per drag, not per move) but did not re-measure deep-clone cost — Phase 8 benchmark will.
 - Implemented-but-unverified surface: blank-doc flow, Save As download, Print, per-artboard export dims, smart-guide drag snapping, History click-to-jump.

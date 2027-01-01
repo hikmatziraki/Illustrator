@@ -17,8 +17,12 @@ import {
   distributePaths, pathsBBox, activeArtboard, addArtboard, duplicateArtboard,
   deleteArtboard, updateArtboard, addGuide, moveGuide, deleteGuide, findPath, presetSizePx,
   formatLen, ARTBOARD_PRESETS,
-  type Doc, type DocArtboard, type AlignMode, type ArrangeMode,
+  updatePathStyles, replacePathD, insertPath, buildIsolatedDoc, commitIsolatedDoc, defaultDrawStyle,
+  type Doc, type DocArtboard, type AlignMode, type ArrangeMode, type DrawStyle, type PathStylePatch,
 } from "../src/lib/doc";
+import {
+  transformPathD, rotateMatrix, scaleMatrix, translateMatrix, simplifyAnchorsD, straightenD, anchorList,
+} from "../src/lib/path-edit";
 import { loadAutosave, saveDocRecord, deleteDocRecord, saveMetaValue } from "../src/lib/idb";
 import { buildEps } from "../src/lib/eps";
 import type { ColorLayer, PathMeta, QueueItem, TraceSettings, WorkerOut } from "../src/lib/types";
@@ -84,6 +88,28 @@ export default function StudioPage() {
   const tRef = useRef(t);
   tRef.current = t;
   const [activeGroup, setActiveGroup] = useState<string | null>(null);
+  /* Phase 2: drawing defaults, shape params, group isolation */
+  const [drawStyle, setDrawStyleState] = useState<DrawStyle>(() => ({ fill: "#000000", stroke: null, strokeWidth: 2, opacity: 1 }));
+  const setDrawStyle = (s: DrawStyle) => {
+    setDrawStyleState(s);
+    try { localStorage.setItem("vs-draw", JSON.stringify(s)); } catch { /* private mode */ }
+  };
+  const [shapeParams, setShapeParamsState] = useState<{ polygonSides: number; starPoints: number; starInner: number }>({ polygonSides: 6, starPoints: 5, starInner: 50 });
+  const setShapeParams = (s: { polygonSides: number; starPoints: number; starInner: number }) => {
+    setShapeParamsState(s);
+    try { localStorage.setItem("vs-shape", JSON.stringify(s)); } catch { /* private mode */ }
+  };
+  useEffect(() => {
+    try {
+      const d = localStorage.getItem("vs-draw");
+      if (d) setDrawStyleState({ fill: "#000000", stroke: null, strokeWidth: 2, opacity: 1, ...JSON.parse(d) });
+      const s = localStorage.getItem("vs-shape");
+      if (s) setShapeParamsState({ polygonSides: 6, starPoints: 5, starInner: 50, ...JSON.parse(s) });
+    } catch { /* ignore */ }
+  }, []);
+  const [isolatedGroup, setIsolatedGroup] = useState<string | null>(null);
+  const isoRef = useRef<{ itemId: string; groupId: string; orig: Doc } | null>(null);
+  const lastNudgeRef = useRef<{ time: number; selKey: string }>({ time: 0, selKey: "" });
   const groupSeqRef = useRef(0);
   const activeIdRef = useRef<string | undefined>(undefined);
   activeIdRef.current = activeId;
@@ -361,9 +387,25 @@ export default function StudioPage() {
     for (const item of created) await traceItem(item, settingsRef.current);
   }, [showToast, traceItem]);
 
-  useEffect(() => { setSelectedIds(new Set()); setActiveGroup(null); }, [activeId]);
+  useEffect(() => {
+    setSelectedIds(new Set());
+    setActiveGroup(null);
+    // Leaving an isolated item tab commits the isolation fold-back first.
+    const iso = isoRef.current;
+    if (iso && iso.itemId !== activeId) {
+      isoRef.current = null;
+      setIsolatedGroup(null);
+      const cur = itemsRef.current.find((i) => i.id === iso.itemId);
+      if (cur?.doc) {
+        const committed = commitIsolatedDoc(iso.orig, iso.groupId, cur.doc);
+        setItems((prev) => prev.map((i) => (i.id === iso.itemId ? withDoc(i, committed) : i)));
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeId]);
 
   const removeItem = (id: string) => {
+    if (isoRef.current?.itemId === id) { isoRef.current = null; setIsolatedGroup(null); }
     void deleteDocRecord(id);
     setItems((prev) => {
       const it = prev.find((i) => i.id === id);
@@ -426,7 +468,7 @@ export default function StudioPage() {
     }
     return {
       svg: buildSvg(layers, W, H, longSide, { pathMeta: pmeta, groupNames: item.groupNames ?? {} }),
-      eps: buildEps(layers, W, H, longSide, item.projectName),
+      eps: buildEps(layers, W, H, longSide, item.projectName, { x: 0, y: 0 }, { pathMeta: pmeta }),
       base: sanitizeName(item.projectName || item.name),
     };
   };
@@ -448,13 +490,13 @@ export default function StudioPage() {
     const doc = item.doc;
     const longSide = artboardLongSide(settingsRef.current, res.width, res.height);
     const bgKeys = exportTransparent ? backgroundPathKeys(res.layers, res.width, res.height) : new Set<string>();
-    const parts: { color: string; d: string }[] = [];
+    const parts: { color: string; d: string; fill?: string; stroke?: string; strokeWidth?: number; opacity?: number }[] = [];
     doc.layers.forEach((l, li) => {
       if (!l.visible) return;
       l.paths.forEach((p, pi) => {
         if (p.visible === false) return;
         if (bgKeys.has(keyOf(li, pi))) return;
-        if (selectedIds.size === 0 || selectedIds.has(p.id)) parts.push({ color: l.color, d: p.d });
+        if (selectedIds.size === 0 || selectedIds.has(p.id)) parts.push({ color: l.color, d: p.d, fill: p.fill, stroke: p.stroke, strokeWidth: p.strokeWidth, opacity: p.opacity });
       });
     });
     if (!parts.length) { showToast(t.noResult); return; }
@@ -464,8 +506,9 @@ export default function StudioPage() {
     parts.forEach((part, idx) => {
       const one: ColorLayer = { color: part.color, paths: [part.d], visible: true };
       const name = `part-${String(idx + 1).padStart(2, "0")}`;
-      folder?.file(`${name}.svg`, buildSvg([one], res.width, res.height, longSide));
-      folder?.file(`${name}.eps`, buildEps([one], res.width, res.height, longSide, name));
+      const pmeta = [[{ group: null, fill: part.fill, stroke: part.stroke, strokeWidth: part.strokeWidth, opacity: part.opacity }]];
+      folder?.file(`${name}.svg`, buildSvg([one], res.width, res.height, longSide, { pathMeta: pmeta }));
+      folder?.file(`${name}.eps`, buildEps([one], res.width, res.height, longSide, name, { x: 0, y: 0 }, { pathMeta: pmeta }));
     });
     const blob = await zip.generateAsync({ type: "blob" });
     download(`${base}-parts.zip`, blob);
@@ -588,14 +631,27 @@ export default function StudioPage() {
       if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); keyHandlersRef.current.deleteSelected(); return; }
       if (e.key === "Escape") { keyHandlersRef.current.escapeSel(); return; }
       if (e.code === "Space" && !e.repeat) { e.preventDefault(); setSpaceHeld(true); }
+      else if (e.key.startsWith("Arrow")) {
+        e.preventDefault();
+        const step = e.shiftKey ? 10 : 1;
+        const dx = e.key === "ArrowRight" ? step : e.key === "ArrowLeft" ? -step : 0;
+        const dy = e.key === "ArrowDown" ? step : e.key === "ArrowUp" ? -step : 0;
+        keyHandlersRef.current.nudgeSelection(dx, dy);
+      }
       else if (e.key.toLowerCase() === "v") setTool("select");
+      else if (e.key.toLowerCase() === "a") setTool("direct");
       else if (e.key.toLowerCase() === "h") setTool("hand");
       else if (e.key.toLowerCase() === "z") setTool("zoom");
+      else if (e.key.toLowerCase() === "p") setTool("pen");
+      else if (e.key.toLowerCase() === "n") setTool("pencil");
+      else if (e.key.toLowerCase() === "m") setTool("rect");
+      else if (e.key.toLowerCase() === "l") setTool("ellipse");
+      else if (e.key.toLowerCase() === "q") setTool("lasso");
+      else if (e.key.toLowerCase() === "k") setTool("knife");
+      else if (e.key === "\\") setTool("line");
       else if (e.key.toLowerCase() === "b" && !e.repeat) setCompareHold(true);
       else if (e.key.toLowerCase() === "f") artboardRef.current?.fit();
-      else if (e.key.toLowerCase() === "e") setTool("eraser");
-      else if (e.key.toLowerCase() === "k") setTool("knife");
-      else if (e.key.toLowerCase() === "l") setTool("lasso");
+      else if (e.shiftKey && e.key.toLowerCase() === "e") setTool("eraser");
       else if (e.shiftKey && e.key.toLowerCase() === "o") setTool("artboard");
     };
     const up = (e: KeyboardEvent) => {
@@ -648,6 +704,205 @@ export default function StudioPage() {
     if (activeGroup && f.path.group !== activeGroup) return false;
     return true;
   };
+
+  /* ---------- Phase 2: drawing, direct editing, appearance, isolation ---------- */
+
+  /** Insert a newly drawn path (pen/pencil/shapes). Open paths always render
+   *  stroked (fill ignored; stroke defaults to black if unset) — an open
+   *  path with only a fill would paint a sharp-edged blob. */
+  const handleDrawPath = (d: string) => {
+    const doc = active?.doc;
+    if (!doc || !d) return;
+    const style: DrawStyle = { ...drawStyle };
+    if (!anchorList(d).closed) {
+      if (!style.stroke) style.stroke = "#000000";
+      style.fill = "none";
+    }
+    const { doc: nd, id } = insertPath(doc, d, style);
+    if (!id) return;
+    commitDoc(nd, t.penTool, new Set([id]));
+  };
+
+  /** Direct-selection anchor edit commit (geometry replaced in place). */
+  const handleReplacePath = (li: number, pi: number, d: string) => {
+    const item = active;
+    const doc = item?.doc;
+    if (!item || !doc) return;
+    const pid = doc.layers[li]?.paths[pi]?.id;
+    if (!pid) return;
+    const cur = findPath(doc, pid)?.path.d;
+    if (cur === d) return;
+    commitDoc(replacePathD(doc, pid, d), t.directTool);
+  };
+
+  const applyStyleSel = (patch: PathStylePatch) => {
+    const doc = active?.doc;
+    if (!doc || !selectedIds.size) return;
+    // Appearance panel: "None" must be stored as the explicit "none"
+    // sentinel (null in updatePathStyles means "inherit layer color").
+    const p2: PathStylePatch = { ...patch };
+    if (p2.fill === null) p2.fill = "none";
+    commitDoc(updatePathStyles(doc, [...selectedIds], p2), t.appearance);
+  };
+
+  const selectSame = (kind: "fill" | "stroke" | "opacity") => {
+    const doc = active?.doc;
+    if (!doc || !selectedIds.size) return;
+    const first = [...selectedIds].map((id) => findPath(doc, id)).find(Boolean);
+    if (!first) return;
+    const effFill = (l: Doc["layers"][number], pth: Doc["layers"][number]["paths"][number]) => pth.fill ?? l.color;
+    const targetFill = effFill(first.layer, first.path);
+    const targetStroke = first.path.stroke ?? null;
+    const targetOpacity = first.path.opacity ?? 1;
+    const out = new Set<string>();
+    doc.layers.forEach((l) => {
+      if (!l.visible) return;
+      l.paths.forEach((pth) => {
+        if (pth.visible === false) return;
+        const match = kind === "fill" ? effFill(l, pth) === targetFill
+          : kind === "stroke" ? (pth.stroke ?? null) === targetStroke
+          : (pth.opacity ?? 1) === targetOpacity;
+        if (match) out.add(pth.id);
+      });
+    });
+    setSelectedIds(out);
+  };
+
+  const simplifySel = () => {
+    const doc = active?.doc;
+    if (!doc || !selectedIds.size) return;
+    const bb = pathsBBox(doc, selectedIds);
+    if (!bb) return;
+    const tol = Math.max(0.6, Math.hypot(bb.maxX - bb.minX, bb.maxY - bb.minY) * 0.02);
+    let nd = doc;
+    selectedIds.forEach((id) => {
+      const f = findPath(nd, id);
+      if (f) nd = replacePathD(nd, id, simplifyAnchorsD(f.path.d, tol));
+    });
+    if (nd !== doc) commitDoc(nd, t.simpSimplify);
+  };
+
+  const straightenSel = () => {
+    const doc = active?.doc;
+    if (!doc || !selectedIds.size) return;
+    let nd = doc;
+    selectedIds.forEach((id) => {
+      const f = findPath(nd, id);
+      if (f) nd = replacePathD(nd, id, straightenD(f.path.d, 0.35));
+    });
+    if (nd !== doc) commitDoc(nd, t.simpStraighten);
+  };
+
+  const transformSel = (patch: { x?: number; y?: number; w?: number; h?: number; rotateDeg?: number }) => {
+    const doc = active?.doc;
+    if (!doc || !selectedIds.size) return;
+    const bb0 = pathsBBox(doc, selectedIds);
+    if (!bb0) return;
+    const bb = { x: bb0.minX, y: bb0.minY, w: bb0.maxX - bb0.minX, h: bb0.maxY - bb0.minY };
+    const cx = bb.x + bb.w / 2, cy = bb.y + bb.h / 2;
+    let nd = doc;
+    selectedIds.forEach((id) => {
+      const f = findPath(nd, id);
+      if (!f) return;
+      let d = f.path.d;
+      if (patch.rotateDeg) d = transformPathD(d, rotateMatrix(patch.rotateDeg, cx, cy));
+      if (patch.w !== undefined || patch.h !== undefined) {
+        const sx = patch.w !== undefined && bb.w > 0 ? patch.w / bb.w : 1;
+        const sy = patch.h !== undefined && bb.h > 0 ? patch.h / bb.h : 1;
+        d = transformPathD(d, scaleMatrix(sx, sy, cx, cy));
+      }
+      let dx = 0, dy = 0;
+      if (patch.x !== undefined) dx = patch.x - bb.x;
+      if (patch.y !== undefined) dy = patch.y - bb.y;
+      if (dx || dy) d = transformPathD(d, translateMatrix(dx, dy));
+      nd = replacePathD(nd, id, d);
+    });
+    if (nd !== doc) commitDoc(nd, t.transformPanel);
+  };
+
+  /** Arrow-key nudge (1 unit, Shift = 10). Bursts within 900 ms on the same
+   *  selection coalesce into a single undo step. */
+  const nudgeSelection = (dx: number, dy: number) => {
+    const item = active;
+    const doc = item?.doc;
+    if (!item || !doc || !selectedIds.size || (!dx && !dy)) return;
+    const selKey = [...selectedIds].sort().join(",");
+    const now = Date.now();
+    const coalesce = now - lastNudgeRef.current.time < 900 && lastNudgeRef.current.selKey === selKey;
+    lastNudgeRef.current = { time: now, selKey };
+    if (!coalesce) pushHistory(t.transformPanel);
+    lastTransformRef.current = { dx, dy };
+    setItems((prev) => prev.map((i) => (i.id === item.id ? withDoc(i, movePaths(doc, selectedIds, dx, dy)) : i)));
+  };
+
+  /* Group isolation: swap the active doc for an isolated view (no history
+     entry); edits commit normally against it; exiting folds the group back
+     into the original doc as one undoable step. */
+  const enterIsolation = (gid: string) => {
+    const item = active;
+    const doc = item?.doc;
+    if (!item || !doc || isoRef.current) return;
+    isoRef.current = { itemId: item.id, groupId: gid, orig: doc };
+    setActiveGroup(gid);
+    setIsolatedGroup(gid);
+    setItems((prev) => prev.map((i) => (i.id === item.id ? withDoc(i, buildIsolatedDoc(doc, gid)) : i)));
+    setSelectedIds((prev) => new Set([...prev].filter((id) => findPath(doc, id)?.path.group === gid)));
+  };
+
+  const exitIsolation = () => {
+    const iso = isoRef.current;
+    isoRef.current = null;
+    setIsolatedGroup(null);
+    setActiveGroup(null);
+    if (!iso) return;
+    const cur = itemsRef.current.find((i) => i.id === iso.itemId);
+    if (!cur?.doc) return;
+    pastRef.current.push({
+      itemId: iso.itemId, settings: settingsRef.current, doc: cloneDoc(cur.doc),
+      label: t.exitIsolation, time: Date.now(),
+    });
+    if (pastRef.current.length > 500) pastRef.current.splice(0, pastRef.current.length - 500);
+    futureRef.current = [];
+    setHistTick((x) => x + 1);
+    const committed = commitIsolatedDoc(iso.orig, iso.groupId, cur.doc);
+    setItems((prev) => prev.map((i) => (i.id === iso.itemId ? withDoc(i, committed) : i)));
+  };
+
+  const isolateSelection = () => {
+    const doc = active?.doc;
+    if (!doc || !selectedIds.size) return;
+    for (const id of selectedIds) {
+      const g = findPath(doc, id)?.path.group;
+      if (g) { enterIsolation(g); return; }
+    }
+    showToast(t.noResult);
+  };
+
+  /** Effective appearance of the first selected path (panel display). */
+  const selStyle = (() => {
+    const doc = active?.doc;
+    if (!doc || !selectedIds.size) return null;
+    for (const id of selectedIds) {
+      const f = findPath(doc, id);
+      if (f) {
+        return {
+          fill: f.path.fill ?? f.layer.color,
+          stroke: f.path.stroke ?? null,
+          strokeWidth: f.path.strokeWidth ?? 1,
+          opacity: f.path.opacity ?? 1,
+        };
+      }
+    }
+    return null;
+  })();
+
+  const selTransform = (() => {
+    const doc = active?.doc;
+    if (!doc || !selectedIds.size) return null;
+    const bb = pathsBBox(doc, selectedIds);
+    if (!bb) return null;
+    return { x: Math.round(bb.minX), y: Math.round(bb.minY), w: Math.max(1, Math.round(bb.maxX - bb.minX)), h: Math.max(1, Math.round(bb.maxY - bb.minY)) };
+  })();
 
   /** Magic eraser: removes the clicked path AND anything underneath it at
    *  that point so it leaves transparency (never reveals a shape below). */
@@ -944,7 +1199,8 @@ export default function StudioPage() {
   };
 
   const escapeSel = () => {
-    if (activeGroup) setActiveGroup(null);
+    if (isolatedGroup) exitIsolation();
+    else if (activeGroup) setActiveGroup(null);
     else if (selectedIds.size) setSelectedIds(new Set());
   };
 
@@ -1054,7 +1310,7 @@ export default function StudioPage() {
     undo, redo, exportSvg, deleteSelected, groupSelected, ungroupSelected, escapeSel,
     saveDocNow, printDoc, selectAllPaths, deselectPaths, selectInverse, toggleWsFlag, toggleOutline,
     cutSelection, copySelection, pastePaths, transformAgain,
-    lockSelection, hideSelection,
+    lockSelection, hideSelection, nudgeSelection,
     arrangeFront: () => arrangeSelection("front"), arrangeForward: () => arrangeSelection("forward"),
     arrangeBackward: () => arrangeSelection("backward"), arrangeBack: () => arrangeSelection("back"),
   });
@@ -1062,7 +1318,7 @@ export default function StudioPage() {
     undo, redo, exportSvg, deleteSelected, groupSelected, ungroupSelected, escapeSel,
     saveDocNow, printDoc, selectAllPaths, deselectPaths, selectInverse, toggleWsFlag, toggleOutline,
     cutSelection, copySelection, pastePaths, transformAgain,
-    lockSelection, hideSelection,
+    lockSelection, hideSelection, nudgeSelection,
     arrangeFront: () => arrangeSelection("front"), arrangeForward: () => arrangeSelection("forward"),
     arrangeBackward: () => arrangeSelection("backward"), arrangeBack: () => arrangeSelection("back"),
   };
@@ -1145,6 +1401,7 @@ export default function StudioPage() {
         onPasteInPlace={() => pastePaths(true)} onPasteOffset={() => pastePaths(false)}
         onDuplicate={duplicateSelection}
         onSelectAll={selectAllPaths} onDeselect={deselectPaths} onSelectInverse={selectInverse}
+        onSelectSameFill={() => selectSame("fill")} onSelectSameStroke={() => selectSame("stroke")} onSelectSameOpacity={() => selectSame("opacity")}
         onGroup={groupSelected} onUngroup={ungroupSelected}
         onLockSelection={lockSelection} onUnlockAll={unlockAllPaths}
         onHideSelection={hideSelection} onShowAll={showAllPaths}
@@ -1204,7 +1461,11 @@ export default function StudioPage() {
             selected={selectedKeys} activeGroup={activeGroup}
             onSelectPath={onSelectPath} onSelectMany={onSelectMany}
             onMovePaths={moveSelected} onKnifeStroke={knifeStroke}
-            onEnterGroup={(li, pi) => { const g = active ? alignedMetaOf(active)[li]?.[pi]?.group : null; if (g) setActiveGroup(g); }}
+            onEnterGroup={(li, pi) => { const g = active ? alignedMetaOf(active)[li]?.[pi]?.group : null; if (g) enterIsolation(g); }}
+            onDrawPath={handleDrawPath} onReplacePath={handleReplacePath}
+            onIsolateSel={isolateSelection} onExitIsolation={exitIsolation} isolatedGroup={isolatedGroup}
+            drawStyle={drawStyle} shapeParams={shapeParams}
+            onSimplifySel={simplifySel} onStraightenSel={straightenSel}
             onDeleteSel={deleteSelected} onRecolorSel={recolorSelected}
             onGroupSel={groupSelected} onUngroupSel={ungroupSelected}
             onSeparateSel={() => separatePaths(selectedIds)}
@@ -1256,7 +1517,11 @@ export default function StudioPage() {
             <div className="overflow-y-auto vs-scroll flex-1 min-h-0">
               <PropertiesPanel t={t} doc={active?.doc ?? null} selectionCount={selectedIds.size}
                 onSetTitle={setDocTitle} onSetUnits={setDocUnits}
-                onUpdateArtboard={updateActiveArtboard} onToggleWs={toggleWsFlag} />
+                onUpdateArtboard={updateActiveArtboard} onToggleWs={toggleWsFlag}
+                drawStyle={drawStyle} onDrawStyle={setDrawStyle}
+                shapeParams={shapeParams} onShapeParams={setShapeParams}
+                selStyle={selStyle} onApplyStyle={applyStyleSel}
+                selTransform={selTransform} onTransformSel={transformSel} />
             </div>
           )}
           {panelTab === "align" && (

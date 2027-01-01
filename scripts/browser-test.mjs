@@ -92,7 +92,7 @@ async function waitTraced(label) {
     if (/Ready/.test(f) && !/Tracing/.test(f)) {
       if (sawTracing) return f;
       const c = await svgPathCount();
-      if (c > 0 && (c !== c0 || f !== f0)) return f;
+      if (c > 0 && (c !== c0 || f !== f0)) { const f2 = await footerText(); if (/paths/.test(f2)) return f2; }
       if (c > 0 && /paths/.test(f)) {
         // Fast trace (drop/paste) may finish before our first poll: accept
         // once Ready with path counts has been stable >1.2s (past the 650ms
@@ -955,8 +955,19 @@ await clickButtonByText(/^8K/);
     return sampleImageAlphas(b64, [GAPF, TORF]);
   };
   await freshUpload(`${ROOT}public/samples/gap-silhouette.png`, "gap bw trace");
+  const preBwAnchors = ((await footerText()).match(/([\d,]+) anchors/) || [])[1];
   await clickButtonByText(/Black & White/);
-  await waitTraced("gap bw retrace");
+  {
+    const t0 = Date.now();
+    let done = false;
+    while (Date.now() - t0 < 60000) {
+      const f = await footerText();
+      const a = (f.match(/([\d,]+) anchors/) || [])[1];
+      if (/Ready/.test(f) && a && a !== preBwAnchors) { done = true; break; }
+      await sleep(500);
+    }
+    if (!done) throw new Error("gap bw retrace settle timeout");
+  }
   await clickButtonByText(/^Export$/, true);
   await sleep(300);
   const gapBw = await sampleGapPng();

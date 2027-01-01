@@ -32,7 +32,15 @@ export interface ColorLayer {
   locked?: boolean;
 }
 
-export interface PathMeta { group: string | null }
+export interface PathMeta {
+  group: string | null;
+  /** Per-path appearance (Phase 2); absent = inherit layer color / full opacity.
+   *  `fill: "none"` means explicitly unfilled. */
+  fill?: string;
+  stroke?: string;
+  strokeWidth?: number;
+  opacity?: number;
+}
 
 export interface TraceResult {
   width: number;

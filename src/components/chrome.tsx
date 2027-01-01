@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
 import type { Dict } from "../lib/i18n";
 import type { Lang } from "../lib/i18n";
 import {
   LogoMark, IconSelect, IconHand, IconZoom, IconCompare, IconOutline,
   IconOpen, IconSun, IconMoon, IconDownload, IconUndo, IconRedo, IconEraser, IconImage, IconKnife, IconLasso,
   IconFit, IconArchive, IconX, IconUpload, IconTrash, IconArtboard,
+  IconDirect, IconPen, IconPencil, IconRect, IconEllipse, IconPolygon, IconStar, IconLine,
 } from "./icons";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { SavedProject } from "../lib/supabase";
@@ -44,6 +45,9 @@ interface TopBarProps {
   onSelectAll: () => void;
   onDeselect: () => void;
   onSelectInverse: () => void;
+  onSelectSameFill: () => void;
+  onSelectSameStroke: () => void;
+  onSelectSameOpacity: () => void;
   onGroup: () => void;
   onUngroup: () => void;
   onLockSelection: () => void;
@@ -191,6 +195,9 @@ export function TopBar(p: TopBarProps) {
         <MI onClick={p.onSelectAll} shortcut="Ctrl+A" disabled={!p.hasDoc}>{t.selectAll}</MI>
         <MI onClick={p.onDeselect} shortcut="Ctrl+Shift+A" disabled={!sel}>{t.deselect}</MI>
         <MI onClick={p.onSelectInverse} disabled={!p.hasDoc}>{t.selectInverse}</MI>
+        <MI onClick={p.onSelectSameFill} disabled={!sel}>{t.selectSameFill}</MI>
+        <MI onClick={p.onSelectSameStroke} disabled={!sel}>{t.selectSameStroke}</MI>
+        <MI onClick={p.onSelectSameOpacity} disabled={!sel}>{t.selectSameOpacity}</MI>
       </Menu>
 
       <Menu label={t.view}>
@@ -251,7 +258,8 @@ export function TopBar(p: TopBarProps) {
 }
 
 /* ------------------------------------------------ Toolbar ------------------------------------------------ */
-export type Tool = "select" | "hand" | "zoom" | "eraser" | "knife" | "lasso" | "artboard";
+export type Tool = "select" | "direct" | "hand" | "zoom" | "pen" | "pencil" | "rect" | "ellipse"
+  | "polygon" | "star" | "line" | "eraser" | "knife" | "lasso" | "artboard";
 interface ToolbarProps {
   t: Dict;
   tool: Tool;
@@ -265,22 +273,34 @@ interface ToolbarProps {
 
 export function Toolbar(p: ToolbarProps) {
   const btn = "vs-touch w-11 h-11 grid place-items-center rounded-lg hover:bg-[var(--panel-2)] relative";
+  const tb = (tool: Tool, title: string, Icon: ComponentType<{ size?: number }>) => (
+    <button key={tool} className={`${btn} vs-tool flex-none`} data-active={p.tool === tool} onClick={() => p.setTool(tool)} title={title} aria-pressed={p.tool === tool}><Icon /></button>
+  );
   return (
     <nav aria-label="Tools"
       className="absolute z-20 flex gap-1 p-1.5 rounded-xl border vs-line vs-panel shadow-xl
-        bottom-3 left-1/2 -translate-x-1/2 flex-row
-        md:bottom-auto md:left-auto md:top-1/2 md:-translate-y-1/2 md:flex-col
+        bottom-3 left-1/2 -translate-x-1/2 flex-row max-w-[98vw] overflow-x-auto vs-scroll
+        md:bottom-auto md:left-auto md:top-1/2 md:-translate-y-1/2 md:grid md:grid-cols-2 md:max-w-none
+        md:max-h-[96vh] md:overflow-x-visible md:overflow-y-auto
         md:start-3 md:translate-x-0">
-      <button className={`${btn} vs-tool`} data-active={p.tool === "select"} onClick={() => p.setTool("select")} title={`${p.t.select} (V)`} aria-pressed={p.tool === "select"}><IconSelect /></button>
-      <button className={`${btn} vs-tool`} data-active={p.tool === "hand"} onClick={() => p.setTool("hand")} title={`${p.t.hand} (H)`} aria-pressed={p.tool === "hand"}><IconHand /></button>
-      <button className={`${btn} vs-tool`} data-active={p.tool === "zoom"} onClick={() => p.setTool("zoom")} title={`${p.t.zoomTool} (Z)`} aria-pressed={p.tool === "zoom"}><IconZoom /></button>
-      <button className={`${btn} vs-tool`} data-active={p.compare} onClick={p.toggleCompare} title={`${p.t.beforeAfter} (B)`} aria-pressed={p.compare}><IconCompare /></button>
-      <button className={`${btn} vs-tool`} data-active={p.tool === "eraser"} onClick={() => p.setTool("eraser")} title={`${p.t.magicEraser} (E)`} aria-pressed={p.tool === "eraser"}><IconEraser /></button>
-      <button className={`${btn} vs-tool`} data-active={p.tool === "knife"} onClick={() => p.setTool("knife")} title={`${p.t.knife} (K)`} aria-pressed={p.tool === "knife"}><IconKnife /></button>
-      <button className={`${btn} vs-tool`} data-active={p.tool === "lasso"} onClick={() => p.setTool("lasso")} title={`${p.t.lasso} (L)`} aria-pressed={p.tool === "lasso"}><IconLasso /></button>
-      <button className={`${btn} vs-tool`} data-active={p.tool === "artboard"} onClick={() => p.setTool("artboard")} title={`${p.t.artboardTool} (Shift+O)`} aria-pressed={p.tool === "artboard"}><IconArtboard /></button>
-      <button className={`${btn} vs-tool`} data-active={p.outline} onClick={p.toggleOutline} title={p.t.outline} aria-pressed={p.outline}><IconOutline /></button>
-      <button className={`${btn} vs-tool`} onClick={p.onFit} title={p.t.fit}><IconFit /></button>
+      {tb("select", `${p.t.select} (V)`, IconSelect)}
+      {tb("direct", p.t.directTool, IconDirect)}
+      {tb("hand", `${p.t.hand} (H)`, IconHand)}
+      {tb("zoom", `${p.t.zoomTool} (Z)`, IconZoom)}
+      {tb("pen", p.t.penTool, IconPen)}
+      {tb("pencil", p.t.pencilTool, IconPencil)}
+      {tb("rect", p.t.rectTool, IconRect)}
+      {tb("ellipse", p.t.ellipseTool, IconEllipse)}
+      {tb("polygon", p.t.polygonTool, IconPolygon)}
+      {tb("star", p.t.starTool, IconStar)}
+      {tb("line", p.t.lineTool, IconLine)}
+      <button className={`${btn} vs-tool flex-none`} data-active={p.compare} onClick={p.toggleCompare} title={`${p.t.beforeAfter} (B)`} aria-pressed={p.compare}><IconCompare /></button>
+      {tb("eraser", `${p.t.magicEraser} (Shift+E)`, IconEraser)}
+      {tb("knife", `${p.t.knife} (K)`, IconKnife)}
+      {tb("lasso", `${p.t.lasso} (Q)`, IconLasso)}
+      {tb("artboard", `${p.t.artboardTool} (Shift+O)`, IconArtboard)}
+      <button className={`${btn} vs-tool flex-none`} data-active={p.outline} onClick={p.toggleOutline} title={p.t.outline} aria-pressed={p.outline}><IconOutline /></button>
+      <button className={`${btn} vs-tool flex-none`} onClick={p.onFit} title={p.t.fit}><IconFit /></button>
     </nav>
   );
 }
