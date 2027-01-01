@@ -455,6 +455,125 @@ await clickButtonByText(/^8K/);
   await sleep(300);
 }
 
+
+/* ================= Step 2: transparent export / PNG / eraser / AI ================= */
+{
+  await page.goto(BASE, { waitUntil: "networkidle2", timeout: 60000 });
+  const input2 = await page.$('input[type="file"]');
+  await input2.uploadFile(`${ROOT}public/samples/logo.png`);
+  await waitTraced("step2 logo trace");
+
+  const flipToggle = (label) => page.evaluate((label) => {
+    const sw = [...document.querySelectorAll('[role="switch"]')]
+      .find((x) => (x.parentElement?.textContent || "").includes(label));
+    if (sw) { sw.click(); return true; }
+    return false;
+  }, label);
+  const hasChecker = () => page.evaluate(() => !!document.querySelector('[fill="url(#vs-check)"]'));
+  // True if any path in the SVG covers >=92% of the viewBox in both
+  // dimensions and touches the top-left corner region (the background).
+  const bgPresent = (svgText) => page.evaluate((svgText) => {
+    const m = svgText.match(/viewBox="0 0 ([\d.]+) ([\d.]+)"/);
+    if (!m) return false;
+    const W = parseFloat(m[1]), H = parseFloat(m[2]);
+    const div = document.createElement("div");
+    div.innerHTML = svgText;
+    div.style.position = "absolute"; div.style.left = "-99999px";
+    document.body.appendChild(div);
+    let found = false;
+    for (const pth of div.querySelectorAll("path")) {
+      try {
+        const b = pth.getBBox();
+        if (b.width >= W * 0.92 && b.height >= H * 0.92 && b.x <= W * 0.03 && b.y <= H * 0.03) { found = true; break; }
+      } catch {}
+    }
+    div.remove();
+    return found;
+  }, svgText);
+
+  // Worker bg-removal OFF so a real background layer exists in the result,
+  // then the export-transparency filter is what removes it.
+  await flipToggle("Remove background");
+  await waitTraced("step2 retrace with bg");
+  await sleep(400);
+
+  const checkerOn = await hasChecker();
+  row("Checkerboard preview", "checkerboard behind subject when transparent export ON", checkerOn, checkerOn ? "" : "pattern rect missing");
+  await page.screenshot({ path: `${DL}/../step2-checkerboard.png` });
+
+  await clickButtonByText(/^Export$/, true);
+  await sleep(400);
+  await clickButtonByText(/Download SVG/);
+  const fOn = await waitDownload(".svg", 20000);
+  const svgOn = fOn ? readFileSync(`${DL}/${fOn}`, "utf8") : "";
+  row("Transparent SVG export", "ON: no full-canvas background path in file", !!fOn && svgOn.length > 0 && !(await bgPresent(svgOn)), fOn || "no download");
+
+  const tgl = await flipToggle("Transparent background (exports)");
+  await sleep(700);
+  const checkerOff = await hasChecker();
+  row("Transparent toggle OFF", "checkerboard disappears", tgl && !checkerOff, `clicked=${tgl}`);
+  await clickButtonByText(/Download SVG/);
+  const fOff = await waitDownload(".svg", 20000);
+  const svgOff = fOff ? readFileSync(`${DL}/${fOff}`, "utf8") : "";
+  row("Opaque SVG export", "OFF: background path present in file", !!fOff && svgOff.length > 0 && (await bgPresent(svgOff)), fOff || "no download");
+  await flipToggle("Transparent background (exports)");
+  await sleep(500);
+
+  await clickButtonByText(/Download PNG/);
+  const fPng = await waitDownload(".png", 30000);
+  let pngOk = false, pngInfo = "no download";
+  if (fPng) {
+    const buf = readFileSync(`${DL}/${fPng}`);
+    const sig = buf.subarray(0, 4).toString("hex") === "89504e47";
+    const w = buf.readUInt32BE(16), h = buf.readUInt32BE(20);
+    pngInfo = `sig=${sig} ${w}x${h} colorType=${buf[25]} size=${buf.length}`;
+    pngOk = sig && w === 4096 && h === 2560;
+  }
+  row("Download PNG (4K artboard)", "real PNG 4096x2560", pngOk, pngInfo);
+
+  // Magic eraser
+  const artCount = () => page.evaluate(() => document.querySelectorAll("svg path[data-layer]").length);
+  const before2 = await artCount();
+  await page.evaluate(() => {
+    const b = [...document.querySelectorAll("button")].find((x) => (x.getAttribute("title") || "").includes("Magic eraser"));
+    b?.click();
+  });
+  await sleep(300);
+  const hit = await page.evaluate(() => {
+    const svg = [...document.querySelectorAll("svg")].find((x) => { const v = x.getAttribute("viewBox"); return v && parseFloat(v.split(" ")[2]) > 50; });
+    if (!svg) return null;
+    const r = svg.getBoundingClientRect();
+    for (let gy = 0.08; gy < 0.95; gy += 0.04) for (let gx = 0.08; gx < 0.95; gx += 0.04) {
+      const el = document.elementFromPoint(r.left + r.width * gx, r.top + r.height * gy);
+      if (el && el.tagName.toLowerCase() === "path" && el.hasAttribute("data-layer")) return { x: r.left + r.width * gx, y: r.top + r.height * gy };
+    }
+    return null;
+  });
+  if (hit) await page.mouse.click(hit.x, hit.y);
+  await sleep(900);
+  const after2 = await artCount();
+  row("Magic eraser", "clicking a path deletes it", !!hit && after2 < before2, `hit=${!!hit} paths ${before2}->${after2}`);
+  await page.keyboard.down("Control"); await page.keyboard.press("z"); await page.keyboard.up("Control");
+  await sleep(700);
+  const restored = await artCount();
+  row("Eraser undo", "Ctrl+Z restores erased path", restored === before2, `${restored} vs ${before2}`);
+
+  // AI background-removal button (wired: busy state or toast feedback)
+  await clickButtonByText(/^Image Trace$/, true);
+  await sleep(400);
+  await clickButtonByText(/AI background removal/);
+  let aiFb = false, aiMode = "no feedback in 45s";
+  const t0 = Date.now();
+  while (Date.now() - t0 < 45000 && !aiFb) {
+    const txt = await page.evaluate(() => document.body.innerText || "");
+    if (/AI segmenting/.test(txt)) { aiFb = true; aiMode = "busy state shown (model loading)"; }
+    else if (/AI removal unavailable/.test(txt)) { aiFb = true; aiMode = "graceful failure toast (CDN unreachable in sandbox)"; }
+    else if (/AI background removed|AI found no clear/.test(txt)) { aiFb = true; aiMode = "completed"; }
+    if (!aiFb) await sleep(1000);
+  }
+  row("AI background removal button", "responds (busy / result / graceful toast)", aiFb, aiMode);
+}
+
 /* ================= Mobile 360 phase ================= */
 await page.setViewport({ width: 360, height: 800, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
 await page.goto(BASE, { waitUntil: "networkidle2", timeout: 60000 });

@@ -8,7 +8,7 @@ import { TracePanel, LayersPanel, ExportPanel, QueueBar } from "../src/component
 import { IconPanels } from "../src/components/icons";
 import { dictionaries, isRtl, type Lang } from "../src/lib/i18n";
 import { PRESET_DEFAULTS, artboardLongSide } from "../src/lib/presets";
-import { buildSvg, parseSvgToLayers, layerPathCount, countAnchors } from "../src/lib/svg";
+import { buildSvg, parseSvgToLayers, layerPathCount, countAnchors, filterBackgroundLayers } from "../src/lib/svg";
 import { buildEps } from "../src/lib/eps";
 import type { ColorLayer, QueueItem, TraceSettings, WorkerOut } from "../src/lib/types";
 
@@ -56,6 +56,8 @@ export default function StudioPage() {
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState("");
   const [projectName, setProjectName] = useState("");
+  const [exportTransparent, setExportTransparent] = useState(true);
+  const [aiBusy, setAiBusy] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const artboardRef = useRef<ArtboardHandle>(null);
@@ -251,9 +253,12 @@ export default function StudioPage() {
   const buildFor = (item: QueueItem) => {
     if (!item.result) return null;
     const longSide = artboardLongSide(settingsRef.current, item.result.width, item.result.height);
+    const layers = exportTransparent
+      ? filterBackgroundLayers(item.result.layers, item.result.width, item.result.height)
+      : item.result.layers;
     return {
-      svg: buildSvg(item.result.layers, item.result.width, item.result.height, longSide),
-      eps: buildEps(item.result.layers, item.result.width, item.result.height, longSide, item.projectName),
+      svg: buildSvg(layers, item.result.width, item.result.height, longSide),
+      eps: buildEps(layers, item.result.width, item.result.height, longSide, item.projectName),
       base: sanitizeName(item.projectName || item.name),
     };
   };
@@ -267,6 +272,22 @@ export default function StudioPage() {
 
   const exportSvg = () => { if (active) { const b = buildFor(active); if (b) download(`${b.base}.svg`, new Blob([b.svg], { type: "image/svg+xml" })); } };
   const exportEps = () => { if (active) { const b = buildFor(active); if (b) download(`${b.base}.eps`, new Blob([b.eps], { type: "application/postscript" })); } };
+  const exportPng = async () => {
+    if (!active) return;
+    const b = buildFor(active);
+    if (!b) return;
+    try {
+      const url = URL.createObjectURL(new Blob([b.svg], { type: "image/svg+xml" }));
+      const img = new Image();
+      await new Promise<void>((res, rej) => { img.onload = () => res(); img.onerror = () => rej(new Error("SVG rasterize failed")); img.src = url; });
+      const W = img.naturalWidth || img.width, H = img.naturalHeight || img.height;
+      const canvas = document.createElement("canvas");
+      canvas.width = W; canvas.height = H;
+      canvas.getContext("2d")!.drawImage(img, 0, 0, W, H);
+      URL.revokeObjectURL(url);
+      await new Promise<void>((res) => canvas.toBlob((blob) => { if (blob) download(`${b.base}.png`, blob); res(); }, "image/png"));
+    } catch (err) { showToast(err instanceof Error ? err.message : String(err)); }
+  };
 
   const exportZip = async () => {
     if (!items.length) return;
@@ -350,6 +371,7 @@ export default function StudioPage() {
       else if (e.key.toLowerCase() === "z") setTool("zoom");
       else if (e.key.toLowerCase() === "b" && !e.repeat) setCompareHold(true);
       else if (e.key.toLowerCase() === "f") artboardRef.current?.fit();
+      else if (e.key.toLowerCase() === "e") setTool("eraser");
     };
     const up = (e: KeyboardEvent) => {
       if (e.code === "Space") setSpaceHeld(false);
@@ -378,6 +400,77 @@ export default function StudioPage() {
     setItems((prev) => prev.map((i) => (i.id === active.id ? { ...i, result: { ...i.result!, layers } } : i)));
   };
 
+  const erasePath = (li: number, pi: number) => {
+    if (!active?.result) return;
+    beginChange(true);
+    setItems((prev) => prev.map((i) => {
+      if (i.id !== active.id || !i.result) return i;
+      const layers = i.result.layers
+        .map((l, idx) => (idx === li ? { ...l, paths: l.paths.filter((_, k) => k !== pi) } : l))
+        .filter((l) => l.paths.length > 0);
+      return { ...i, result: { ...i.result, layers, pathCount: layerPathCount(layers), anchorCount: countAnchors(layers) } };
+    }));
+  };
+
+  /* AI background removal (MediaPipe, Apache-2.0). The WASM + model are
+     fetched from CDN on first use; any failure degrades gracefully to the
+     edge-connected flood-fill. @imgly/background-removal was rejected:
+     it is AGPL-3.0, which would force this MIT app under AGPL. */
+  const runAiRemove = async () => {
+    const item = active;
+    if (!item?.file || !item.rgba || aiBusy) return;
+    setAiBusy(true);
+    showToast(t.aiBusy);
+    try {
+      const mod = await import("@mediapipe/tasks-vision");
+      const vision = await mod.FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm");
+      const model = "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite";
+      const make = (delegate: string) => mod.ImageSegmenter.createFromOptions(vision, {
+        baseOptions: { modelAssetPath: model, delegate: delegate as "GPU" | "CPU" },
+        runningMode: "IMAGE",
+        outputCategoryMask: true,
+        outputConfidenceMasks: false,
+      });
+      let seg;
+      try { seg = await make("GPU"); } catch { seg = await make("CPU"); }
+      const bmp = await createImageBitmap(item.file);
+      const res = seg.segment(bmp);
+      const cmask = res.categoryMask;
+      const maskBytes = cmask ? cmask.getAsUint8Array() : null;
+      const maskW = cmask ? cmask.width : 0;
+      const maskH = cmask ? cmask.height : 0;
+      seg.close();
+      bmp.close();
+      res.close();
+      if (!maskBytes || !maskW || !maskH) throw new Error("no mask returned");
+      const out = new Uint8ClampedArray(item.rgba.data);
+      const W = item.rgba.width, H = item.rgba.height;
+      let kept = 0;
+      for (let y = 0; y < H; y++) {
+        const my = Math.min(maskH - 1, Math.floor((y * maskH) / H));
+        for (let x = 0; x < W; x++) {
+          const mx = Math.min(maskW - 1, Math.floor((x * maskW) / W));
+          const mi = (my * maskW + mx) * 4;
+          if (maskBytes[mi] > 0) kept++;
+          else out[(y * W + x) * 4 + 3] = 0;
+        }
+      }
+      if (kept < (out.length / 4) * 0.02) {
+        showToast("AI found no clear subject in this photo — edge flood-fill above still works.");
+        return;
+      }
+      const masked: QueueItem = { ...item, rgba: { data: out.buffer as ArrayBuffer, width: item.rgba.width, height: item.rgba.height } };
+      setItems((prev) => prev.map((i) => (i.id === item.id ? masked : i)));
+      const s2 = { ...settingsRef.current, removeBackground: false };
+      settingsRef.current = s2;
+      setSettings(s2);
+      await traceItem(masked, s2);
+      showToast("AI background removed ✓");
+    } catch (err) {
+      showToast(`AI removal unavailable here (${err instanceof Error ? err.message : String(err)}). It needs internet for the model/WASM; edge flood-fill above still works.`);
+    } finally { setAiBusy(false); }
+  };
+
   const tabBtn = (id: typeof panelTab, label: string) => (
     <button key={id} className="vs-tab vs-touch flex-1 h-11 text-sm border-b-2 border-transparent vs-dim"
       data-active={panelTab === id} onClick={() => setPanelTab(id)} aria-pressed={panelTab === id}>
@@ -395,7 +488,7 @@ export default function StudioPage() {
         toggleTheme={() => setTheme((x) => (x === "dark" ? "light" : "dark"))}
         onOpen={() => fileInputRef.current?.click()}
         onUndo={undo} onRedo={redo} canUndo={canUndo} canRedo={canRedo}
-        onExportSvg={exportSvg} onExportEps={exportEps} onZip={exportZip}
+        onExportSvg={exportSvg} onExportEps={exportEps} onExportPng={exportPng} onZip={exportZip}
         onFit={() => artboardRef.current?.fit()}
         onZoomIn={() => artboardRef.current?.zoomBy(1.4)}
         onZoomOut={() => artboardRef.current?.zoomBy(1 / 1.4)}
@@ -409,6 +502,8 @@ export default function StudioPage() {
         <main className="flex-1 flex flex-col min-w-0 relative min-h-0">
           <Artboard
             ref={artboardRef} item={active ?? null} tool={tool} spaceHeld={spaceHeld}
+            exportTransparent={exportTransparent} removeBackground={settings.removeBackground}
+            onErasePath={erasePath}
             outline={outline} showOriginal={compare || compareHold} t={t}
             onBrowse={() => fileInputRef.current?.click()} onSample={loadSample}
             onZoomPct={setZoomPct}
@@ -437,7 +532,7 @@ export default function StudioPage() {
           </div>
           {panelTab === "trace" && (
             <div className="overflow-y-auto vs-scroll flex-1 min-h-0">
-              <TracePanel t={t} lang={lang} settings={settings} patch={patchSettings} hasImage={!!active} />
+              <TracePanel t={t} lang={lang} settings={settings} patch={patchSettings} hasImage={!!active} onAiRemove={runAiRemove} aiBusy={aiBusy} />
             </div>
           )}
           {panelTab === "layers" && (
@@ -454,8 +549,8 @@ export default function StudioPage() {
                   onBlur={() => active && setItems((prev) => prev.map((i) => (i.id === active.id ? { ...i, projectName: projectName || i.projectName } : i)))}
                   placeholder={active?.projectName ?? ""} />
               </div>
-              <ExportPanel t={t} canExport={canExport} onSvg={exportSvg} onEps={exportEps} onZip={exportZip}
-                busy={busy} />
+              <ExportPanel t={t} canExport={canExport} onSvg={exportSvg} onEps={exportEps} onPng={exportPng} onZip={exportZip}
+                busy={busy} transparent={exportTransparent} onToggleTransparent={setExportTransparent} />
             </div>
           )}
         </aside>

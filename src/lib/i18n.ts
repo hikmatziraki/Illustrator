@@ -38,6 +38,12 @@ const en = {
   confirmDelete: "Delete this saved project?",
   trySample: "Load a sample logo",
   undo: "Undo", redo: "Redo",
+  transparentBg: "Transparent background (exports)",
+  downloadPng: "Download PNG",
+  magicEraser: "Magic eraser",
+  aiRemoveBg: "AI background removal",
+  aiBusy: "AI segmenting…",
+  aiNote: "For photos: MediaPipe selfie segmentation (Apache-2.0), in your browser.",
 } as const;
 
 export type Dict = typeof en;
@@ -79,6 +85,12 @@ const fa: Record<keyof typeof en, string> = {
   confirmDelete: "این پروژه ذخیره‌شده حذف شود؟",
   trySample: "بارگذاری نمونه لوگو",
   undo: "بازگردانی (واگرد)", redo: "انجام دوباره",
+  transparentBg: "پس‌زمینه شفاف (خروجی‌ها)",
+  downloadPng: "دانلود PNG",
+  magicEraser: "پاک‌کن جادویی",
+  aiRemoveBg: "حذف پس‌زمینه با هوش مصنوعی",
+  aiBusy: "در حال جداسازی با هوش مصنوعی…",
+  aiNote: "برای عکس‌ها: جداسازی MediaPipe (Apache-2.0)، در مرورگر شما.",
 };
 
 export const dictionaries: Record<Lang, Dict> = { en, fa: fa as unknown as typeof en };

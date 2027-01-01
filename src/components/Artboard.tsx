@@ -2,7 +2,7 @@ import {
   forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState,
 } from "react";
 import type { QueueItem } from "../lib/types";
-import { anchorsOf } from "../lib/svg";
+import { anchorsOf, isBackgroundLayer } from "../lib/svg";
 import { LogoMark, IconUpload } from "./icons";
 import type { Tool } from "./chrome";
 import type { Dict } from "../lib/i18n";
@@ -16,6 +16,9 @@ export interface ArtboardHandle {
 
 interface Props {
   item: QueueItem | null;
+  exportTransparent: boolean;
+  removeBackground: boolean;
+  onErasePath: (layerIdx: number, pathIdx: number) => void;
   tool: Tool;
   spaceHeld: boolean;
   outline: boolean;
@@ -123,6 +126,14 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
       const sx = ((wipe * iw - (cur.cx - cur.vw / 2)) / cur.vw) * cw;
       if (Math.abs(pt.x - sx) < 18) { mode.current = "wipe"; setDragging(true); return; }
     }
+    if (effTool === "eraser") {
+      const pth = (e.target as Element).closest?.("path[data-layer]");
+      if (pth) {
+        p.onErasePath(Number(pth.getAttribute("data-layer")), Number(pth.getAttribute("data-pi")));
+        pointers.current.delete(e.pointerId);
+        return;
+      }
+    }
     if (effTool === "zoom" && e.pointerType === "mouse") {
       zoomAt(cur.vw * (e.shiftKey ? 1.7 : 1 / 1.7), pt.x, pt.y);
       pointers.current.delete(e.pointerId);
@@ -181,7 +192,9 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
     return all.filter((_, i) => i % step === 0);
   }, [p.outline, result]);
 
-  const cursor = dragging ? "grabbing" : effTool === "hand" ? "grab" : effTool === "zoom" ? "zoom-in" : "default";
+  const cursor = dragging ? "grabbing" : effTool === "hand" ? "grab" : effTool === "zoom" ? "zoom-in" : effTool === "eraser" ? "crosshair" : "default";
+  const showChecker = !!result && (p.exportTransparent || p.removeBackground);
+  const tile = Math.max(6, iw * 0.022);
   const viewBox = `${cur.cx - cur.vw / 2} ${cur.cy - vh / 2} ${cur.vw} ${vh}`;
 
   return (
@@ -195,10 +208,16 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
             <clipPath id="vs-wipe">
               <rect x={0} y={0} width={iw * wipe} height={ih} />
             </clipPath>
+            <pattern id="vs-check" width={tile} height={tile} patternUnits="userSpaceOnUse">
+              <rect x={0} y={0} width={tile} height={tile} fill="#ffffff" />
+              <rect x={0} y={0} width={tile / 2} height={tile / 2} fill="#cfd3da" />
+              <rect x={tile / 2} y={tile / 2} width={tile / 2} height={tile / 2} fill="#cfd3da" />
+            </pattern>
           </defs>
           {/* artboard sheet + shadow */}
           <rect x={iw * 0.012} y={ih * 0.018} width={iw} height={ih} fill="#000" opacity={0.28} />
-          <rect x={0} y={0} width={iw} height={ih} style={{ fill: "var(--artboard)" }} />
+          <rect x={0} y={0} width={iw} height={ih}
+            fill={showChecker ? "url(#vs-check)" : "var(--artboard)"} />
           {/* original raster (before), clipped to the left of the wipe */}
           {p.showOriginal && (
             <image href={p.item.objectUrl} x={0} y={0} width={iw} height={ih}
@@ -206,17 +225,17 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
           )}
           {/* traced vector */}
           {result && result.layers.map((l, li) =>
-            l.visible ? (
+            l.visible && !(p.exportTransparent && isBackgroundLayer(l, iw, ih)) ? (
               <g key={li} fill={l.color}>
-                {l.paths.map((d, di) => <path key={di} d={d} />)}
+                {l.paths.map((d, di) => <path key={di} d={d} data-layer={li} data-pi={di} />)}
               </g>
             ) : null,
           )}
           {/* outline overlay: real path strokes + anchor points */}
           {p.outline && result && (
-            <g fill="none" stroke="#22d3ee" vectorEffect="non-scaling-stroke" strokeWidth={1.4}>
+            <g fill="none" stroke="#22d3ee" vectorEffect="non-scaling-stroke" strokeWidth={1.4} style={{ pointerEvents: "none" }}>
               {result.layers.map((l, li) =>
-                l.visible ? l.paths.map((d, di) => <path key={`${li}-${di}`} d={d} />) : null,
+                l.visible && !(p.exportTransparent && isBackgroundLayer(l, iw, ih)) ? l.paths.map((d, di) => <path key={`${li}-${di}`} d={d} />) : null,
               )}
               {anchorPts.map((a, i) => (
                 <circle key={i} cx={a.x} cy={a.y} r={cur.vw * 0.0035}

@@ -1,7 +1,7 @@
 import type { Dict } from "../lib/i18n";
 import type { ColorLayer, TraceSettings } from "../lib/types";
 import { PRESET_LABELS, PRESET_ORDER } from "../lib/presets";
-import { IconEye, IconEyeOff, IconDownload, IconArchive, IconX, IconUpload } from "./icons";
+import { IconEye, IconEyeOff, IconDownload, IconArchive, IconX, IconUpload, IconImage, IconSparkles } from "./icons";
 
 function Slider({ label, value, min, max, step = 1, onChange, disabled, fmt }: {
   label: string; value: number; min: number; max: number; step?: number;
@@ -32,9 +32,10 @@ function Toggle({ label, on, onChange }: { label: string; on: boolean; onChange:
   );
 }
 
-export function TracePanel({ t, lang, settings, patch, hasImage }: {
+export function TracePanel({ t, lang, settings, patch, hasImage, onAiRemove, aiBusy }: {
   t: Dict; lang: "en" | "fa"; settings: TraceSettings;
   patch: (p: Partial<TraceSettings>) => void; hasImage: boolean;
+  onAiRemove: () => void; aiBusy: boolean;
 }) {
   const bw = settings.preset === "silhouette";
   return (
@@ -69,6 +70,14 @@ export function TracePanel({ t, lang, settings, patch, hasImage }: {
 
       <Toggle label={t.removeBg} on={settings.removeBackground}
         onChange={(v) => patch({ removeBackground: v })} />
+
+      <div>
+        <button className="vs-touch w-full min-h-11 rounded-lg border vs-line vs-panel2 text-sm font-medium flex items-center justify-center gap-2 disabled:opacity-40 disabled:pointer-events-none"
+          disabled={!hasImage || aiBusy} onClick={onAiRemove}>
+          <IconSparkles size={17} />{aiBusy ? t.aiBusy : t.aiRemoveBg}
+        </button>
+        <p className="text-[11px] vs-dim pt-1.5 leading-snug">{t.aiNote}</p>
+      </div>
 
       <div>
         <div className="text-xs vs-dim mb-2">{t.artboard}</div>
@@ -113,18 +122,22 @@ export function LayersPanel({ t, layers, onToggle }: {
   );
 }
 
-export function ExportPanel({ t, canExport, onSvg, onEps, onZip, busy }: {
-  t: Dict; canExport: boolean; onSvg: () => void; onEps: () => void; onZip: () => void;
-  busy: boolean;
+export function ExportPanel({ t, canExport, onSvg, onEps, onPng, onZip, busy, transparent, onToggleTransparent }: {
+  t: Dict; canExport: boolean; onSvg: () => void; onEps: () => void; onPng: () => void; onZip: () => void;
+  busy: boolean; transparent: boolean; onToggleTransparent: (v: boolean) => void;
 }) {
   const btn = "vs-touch w-full min-h-11 rounded-lg font-medium text-sm flex items-center justify-center gap-2 disabled:opacity-40 disabled:pointer-events-none";
   return (
     <div className="p-4 space-y-2.5">
+      <Toggle label={t.transparentBg} on={transparent} onChange={onToggleTransparent} />
       <button className={`${btn} vs-accent`} disabled={!canExport || busy} onClick={onSvg}>
         <IconDownload size={17} />{t.downloadSvg}
       </button>
       <button className={`${btn} border vs-line vs-panel2`} disabled={!canExport || busy} onClick={onEps}>
         <IconDownload size={17} />{t.downloadEps}
+      </button>
+      <button className={`${btn} border vs-line vs-panel2`} disabled={!canExport || busy} onClick={onPng}>
+        <IconImage size={17} />{t.downloadPng}
       </button>
       <button className={`${btn} border vs-line vs-panel2`} disabled={!canExport || busy} onClick={onZip}>
         <IconArchive size={17} />{t.downloadZip}

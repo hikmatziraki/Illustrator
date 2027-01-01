@@ -263,3 +263,37 @@ export function buildSvg(layers: ColorLayer[], width: number, height: number, lo
   parts.push(`</svg>`, "");
   return parts.join("\n");
 }
+
+export interface BBox { minX: number; minY: number; maxX: number; maxY: number }
+export function pathBBox(d: string): BBox | null {
+  const pts = anchorsOf(d);
+  if (!pts.length) return null;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const pt of pts) {
+    if (pt.x < minX) minX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+  return { minX, minY, maxX, maxY };
+}
+
+/** A layer is the (edge-connected) background if one of its paths covers
+ *  essentially the whole canvas and touches all four edges. Interior white
+ *  regions (eyes, teeth, clothes) never qualify. */
+export function isBackgroundLayer(layer: ColorLayer, w: number, h: number): boolean {
+  if (!w || !h) return false;
+  return layer.paths.some((d) => {
+    const b = pathBBox(d);
+    if (!b) return false;
+    return (
+      b.minX <= w * 0.02 && b.minY <= h * 0.02 &&
+      b.maxX >= w * 0.98 && b.maxY >= h * 0.98 &&
+      b.maxX - b.minX >= w * 0.92 && b.maxY - b.minY >= h * 0.92
+    );
+  });
+}
+
+export function filterBackgroundLayers(layers: ColorLayer[], w: number, h: number): ColorLayer[] {
+  return layers.filter((l) => !isBackgroundLayer(l, w, h));
+}

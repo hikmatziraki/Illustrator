@@ -90,3 +90,20 @@ export const IconUndo = ({ size }: { size?: number }) => (
 export const IconRedo = ({ size }: { size?: number }) => (
   <Svg size={size}><path d="M16 5l4 4-4 4" /><path d="M20 9h-9a6 6 0 00-6 6v1" /></Svg>
 );
+
+export const IconEraser = ({ size }: { size?: number }) => (
+  <Svg size={size}>
+    <path d="M5 15l7.5-9.5a2 2 0 012.8 0l3.2 3.2a2 2 0 010 2.8L12 20H7.5L5 17.5A2 2 0 015 15z" />
+    <path d="M11 20h10" />
+    <path d="M7 4l.01 2M11 2l.01 2M15 4l.01 2" />
+  </Svg>
+);
+export const IconImage = ({ size }: { size?: number }) => (
+  <Svg size={size}><rect x="3" y="5" width="18" height="14" rx="2" /><circle cx="8.5" cy="10" r="1.6" /><path d="M3 17l5-5 4 4 3-3 6 6" /></Svg>
+);
+export const IconSparkles = ({ size }: { size?: number }) => (
+  <Svg size={size}>
+    <path d="M12 3l1.7 4.6L18 9.3l-4.3 1.7L12 15.6l-1.7-4.6L6 9.3l4.3-1.7L12 3z" />
+    <path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15zM5 16l.6 1.6L7 18l-1.4.5L5 20l-.6-1.5L3 18l1.4-.4L5 16z" />
+  </Svg>
+);

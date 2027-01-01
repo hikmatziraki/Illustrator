@@ -3,7 +3,7 @@ import type { Dict } from "../lib/i18n";
 import type { Lang } from "../lib/i18n";
 import {
   LogoMark, IconSelect, IconHand, IconZoom, IconCompare, IconOutline,
-  IconOpen, IconSun, IconMoon, IconDownload, IconUndo, IconRedo,
+  IconOpen, IconSun, IconMoon, IconDownload, IconUndo, IconRedo, IconEraser, IconImage,
   IconFit, IconArchive, IconX, IconUpload, IconTrash,
 } from "./icons";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -23,6 +23,7 @@ interface TopBarProps {
   canRedo: boolean;
   onExportSvg: () => void;
   onExportEps: () => void;
+  onExportPng: () => void;
   onZip: () => void;
   onFit: () => void;
   onZoomIn: () => void;
@@ -79,6 +80,7 @@ export function TopBar(p: TopBarProps) {
         <div className="border-t vs-line my-1" />
         <button className={itemCls} onClick={p.onExportSvg} disabled={!p.canExport}><IconDownload size={16} />{t.downloadSvg}<span className="ms-auto vs-dim text-xs">Ctrl+E</span></button>
         <button className={itemCls} onClick={p.onExportEps} disabled={!p.canExport}><IconDownload size={16} />{t.downloadEps}</button>
+        <button className={itemCls} onClick={p.onExportPng} disabled={!p.canExport}><IconImage size={16} />{t.downloadPng}</button>
         <button className={itemCls} onClick={p.onZip} disabled={!p.canExport}><IconArchive size={16} />{t.downloadZip}</button>
       </Menu>
 
@@ -114,7 +116,7 @@ export function TopBar(p: TopBarProps) {
 }
 
 /* ------------------------------------------------ Toolbar ------------------------------------------------ */
-export type Tool = "select" | "hand" | "zoom";
+export type Tool = "select" | "hand" | "zoom" | "eraser";
 interface ToolbarProps {
   t: Dict;
   tool: Tool;
@@ -138,6 +140,7 @@ export function Toolbar(p: ToolbarProps) {
       <button className={`${btn} vs-tool`} data-active={p.tool === "hand"} onClick={() => p.setTool("hand")} title={`${p.t.hand} (H)`} aria-pressed={p.tool === "hand"}><IconHand /></button>
       <button className={`${btn} vs-tool`} data-active={p.tool === "zoom"} onClick={() => p.setTool("zoom")} title={`${p.t.zoomTool} (Z)`} aria-pressed={p.tool === "zoom"}><IconZoom /></button>
       <button className={`${btn} vs-tool`} data-active={p.compare} onClick={p.toggleCompare} title={`${p.t.beforeAfter} (B)`} aria-pressed={p.compare}><IconCompare /></button>
+      <button className={`${btn} vs-tool`} data-active={p.tool === "eraser"} onClick={() => p.setTool("eraser")} title={`${p.t.magicEraser} (E)`} aria-pressed={p.tool === "eraser"}><IconEraser /></button>
       <button className={`${btn} vs-tool`} data-active={p.outline} onClick={p.toggleOutline} title={p.t.outline} aria-pressed={p.outline}><IconOutline /></button>
       <button className={`${btn} vs-tool`} onClick={p.onFit} title={p.t.fit}><IconFit /></button>
     </nav>

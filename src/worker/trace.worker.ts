@@ -98,8 +98,8 @@ function removeBackground(src: Uint8ClampedArray<ArrayBufferLike>, w: number, h:
     const p = y * w + x;
     if (!visited[p] && close(p * 4, targets[ti])) { visited[p] = 1; stack.push(p); }
   };
-  for (let x = 0; x < w; x++) { seed(x, 0, 0); seed(x, h - 1, 2); }
-  for (let y = 0; y < h; y++) { seed(0, y, 0); seed(w - 1, y, 1); }
+  for (let x = 0; x < w; x++) { const ti = x < w / 2 ? 0 : 1; seed(x, 0, ti); seed(x, h - 1, ti + 2); }
+  for (let y = 0; y < h; y++) { const ti = y < h / 2 ? 0 : 2; seed(0, y, ti); seed(w - 1, y, ti + 1); }
   while (stack.length) {
     const p = stack.pop()!;
     src[p * 4 + 3] = 0;

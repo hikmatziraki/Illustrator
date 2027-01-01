@@ -16,11 +16,11 @@ export const PRESET_DEFAULTS: Record<PresetId, TraceSettings> = {
   },
   logo: {
     preset: "logo", colors: 8, threshold: 128, detail: 65,
-    smoothness: 45, speckle: 4, removeBackground: false, artboard: "4k",
+    smoothness: 45, speckle: 4, removeBackground: true, artboard: "4k",
   },
   illustration: {
     preset: "illustration", colors: 16, threshold: 128, detail: 60,
-    smoothness: 50, speckle: 6, removeBackground: false, artboard: "4k",
+    smoothness: 50, speckle: 6, removeBackground: true, artboard: "4k",
   },
   photo: {
     preset: "photo", colors: 24, threshold: 128, detail: 45,
