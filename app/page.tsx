@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import JSZip from "jszip";
-import { TopBar, Toolbar, StatusBar, AuthModal, HistoryModal, type Tool } from "../src/components/chrome";
+import { TopBar, Toolbar, StatusBar, type Tool } from "../src/components/chrome";
 import Artboard, { type ArtboardHandle } from "../src/components/Artboard";
 import { TracePanel, LayersPanel, ExportPanel, QueueBar } from "../src/components/panels";
 import { IconPanels } from "../src/components/icons";
@@ -10,9 +10,7 @@ import { dictionaries, isRtl, type Lang } from "../src/lib/i18n";
 import { PRESET_DEFAULTS, artboardLongSide } from "../src/lib/presets";
 import { buildSvg, parseSvgToLayers, layerPathCount, countAnchors } from "../src/lib/svg";
 import { buildEps } from "../src/lib/eps";
-import { supabase, supabaseConfigured, saveProject, listProjects, deleteProject, signedUrl, type SavedProject } from "../src/lib/supabase";
-import type { QueueItem, TraceSettings, WorkerOut } from "../src/lib/types";
-import type { User } from "@supabase/supabase-js";
+import type { ColorLayer, QueueItem, TraceSettings, WorkerOut } from "../src/lib/types";
 
 const MAX_BYTES = 20 * 1024 * 1024;
 const ACCEPTED = ["image/png", "image/jpeg", "image/webp"];
@@ -55,11 +53,6 @@ export default function StudioPage() {
   const [panelTab, setPanelTab] = useState<"trace" | "layers" | "export">("trace");
   const [mobilePanels, setMobilePanels] = useState(false);
   const [dragOver, setDragOver] = useState(false);
-  const [user, setUser] = useState<User | null>(null);
-  const [authOpen, setAuthOpen] = useState(false);
-  const [historyOpen, setHistoryOpen] = useState(false);
-  const [projects, setProjects] = useState<SavedProject[]>([]);
-  const [projectsLoading, setProjectsLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState("");
   const [projectName, setProjectName] = useState("");
@@ -85,6 +78,61 @@ export default function StudioPage() {
     toastTimer.current = setTimeout(() => setToast(""), 4200);
   }, []);
 
+  /* ---------- Undo / Redo (snapshots of settings + layers) ---------- */
+  interface DocSnap { itemId: string | null; settings: TraceSettings; layers?: ColorLayer[] }
+  const pastRef = useRef<DocSnap[]>([]);
+  const futureRef = useRef<DocSnap[]>([]);
+  const applyingRef = useRef(false);
+  const lastPushRef = useRef(0);
+  const [, setHistTick] = useState(0);
+
+  function docSnapshot(): DocSnap {
+    return {
+      itemId: active?.id ?? null,
+      settings: { ...settingsRef.current },
+      layers: active?.result ? active.result.layers.map((l) => ({ ...l, paths: [...l.paths] })) : undefined,
+    };
+  }
+  function beginChange(force = false) {
+    if (applyingRef.current) return;
+    const now = Date.now();
+    if (!force && now - lastPushRef.current < 700) return;
+    lastPushRef.current = now;
+    pastRef.current.push(docSnapshot());
+    if (pastRef.current.length > 60) pastRef.current.shift();
+    futureRef.current = [];
+    setHistTick((x) => x + 1);
+  }
+  function applySnap(snap: DocSnap) {
+    applyingRef.current = true;
+    if (snap.itemId && snap.layers) {
+      tracedSettingsRef.current.set(snap.itemId, JSON.stringify(snap.settings));
+      const layers = snap.layers.map((l) => ({ ...l, paths: [...l.paths] }));
+      setItems((prev) => prev.map((i) => (i.id === snap.itemId && i.result
+        ? { ...i, result: { ...i.result, layers, pathCount: layerPathCount(layers), anchorCount: countAnchors(layers) } }
+        : i)));
+      setActiveId(snap.itemId);
+    }
+    setSettings(snap.settings);
+    requestAnimationFrame(() => { applyingRef.current = false; });
+  }
+  function undo() {
+    const prev = pastRef.current.pop();
+    if (!prev) return;
+    futureRef.current.push(docSnapshot());
+    applySnap(prev);
+    setHistTick((x) => x + 1);
+  }
+  function redo() {
+    const next = futureRef.current.pop();
+    if (!next) return;
+    pastRef.current.push(docSnapshot());
+    applySnap(next);
+    setHistTick((x) => x + 1);
+  }
+  const canUndo = pastRef.current.length > 0;
+  const canRedo = futureRef.current.length > 0;
+
   /* ---------- theme / language / auth session ---------- */
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -100,10 +148,6 @@ export default function StudioPage() {
     if (savedTheme) setTheme(savedTheme);
     const savedLang = localStorage.getItem("vs-lang") as Lang | null;
     if (savedLang === "en" || savedLang === "fa") setLang(savedLang);
-    if (!supabase) return;
-    supabase.auth.getSession().then(({ data }) => setUser(data.session?.user ?? null));
-    const { data: sub } = supabase.auth.onAuthStateChange((_e, session) => setUser(session?.user ?? null));
-    return () => sub.subscription.unsubscribe();
   }, []);
 
   /* ---------- worker ---------- */
@@ -183,6 +227,7 @@ export default function StudioPage() {
 
   /* ---------- settings: preset swap + debounced re-trace ---------- */
   const patchSettings = (p: Partial<TraceSettings>) => {
+    beginChange();
     setSettings((prev) => {
       const next = { ...prev, ...p };
       if (p.preset && p.preset !== prev.preset) {
@@ -249,82 +294,6 @@ export default function StudioPage() {
     } finally { setBusy(false); }
   };
 
-  /* ---------- Supabase save / history ---------- */
-  const handleSave = async () => {
-    if (!active?.result) return;
-    const b = buildFor(active);
-    if (!b) return;
-    if (!supabaseConfigured) {
-      showToast("Supabase is not configured in this deployment yet — guest exports still work (SVG / EPS / ZIP). See README.");
-      return;
-    }
-    if (!user) { setAuthOpen(true); return; }
-    setBusy(true);
-    try {
-      const name = (projectName || b.base).trim() || b.base;
-      const ext = (active.file.name.split(".").pop() || "png").toLowerCase().replace(/[^a-z0-9]/g, "") || "png";
-      await saveProject({
-        user, id: uid().replace(/[^a-zA-Z0-9-]/g, "-") + "-" + Date.now().toString(36),
-        name, settings: settingsRef.current as unknown as Record<string, unknown>,
-        source: { blob: active.file, ext }, svg: b.svg, eps: b.eps,
-      });
-      showToast(t.saved);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err));
-    } finally { setBusy(false); }
-  };
-
-  const openHistory = async () => {
-    setHistoryOpen(true);
-    if (!user) return;
-    setProjectsLoading(true);
-    try { setProjects(await listProjects(user.id)); }
-    catch (err) { showToast(err instanceof Error ? err.message : String(err)); }
-    finally { setProjectsLoading(false); }
-  };
-
-  const loadProject = async (p: SavedProject) => {
-    if (!user || !p.svg_path) return;
-    setBusy(true);
-    try {
-      const svgText = await (await fetch(await signedUrl(p.svg_path))).text();
-      const parsed = parseSvgToLayers(svgText);
-      let file: File | undefined;
-      let objectUrl = "";
-      let rgba: QueueItem["rgba"];
-      if (p.source_path) {
-        const blob = await (await fetch(await signedUrl(p.source_path))).blob();
-        file = new File([blob], `source-${p.name}`, { type: blob.type || "image/png" });
-        objectUrl = URL.createObjectURL(file);
-        rgba = await decodeToRgba(file);
-      }
-      const item: QueueItem = {
-        id: uid(), file: file ?? new File([], "artwork.svg", { type: "image/svg+xml" }),
-        objectUrl, name: p.name, width: parsed.width, height: parsed.height,
-        status: "done", rgba, projectName: p.name,
-        result: {
-          width: parsed.width, height: parsed.height, layers: parsed.layers,
-          pathCount: layerPathCount(parsed.layers), anchorCount: countAnchors(parsed.layers), ms: 0,
-        },
-      };
-      if (p.settings && typeof p.settings === "object") setSettings({ ...PRESET_DEFAULTS.logo, ...(p.settings as Partial<TraceSettings>) });
-      setItems((prev) => [...prev, item]);
-      setActiveId(item.id);
-      setProjectName(p.name);
-      setHistoryOpen(false);
-      tracedSettingsRef.current.set(item.id, JSON.stringify(settingsRef.current));
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err));
-    } finally { setBusy(false); }
-  };
-
-  const handleDeleteProject = async (p: SavedProject) => {
-    try {
-      await deleteProject(p);
-      setProjects((prev) => prev.filter((x) => x.id !== p.id));
-    } catch (err) { showToast(err instanceof Error ? err.message : String(err)); }
-  };
-
   /* ---------- drag & drop / paste ---------- */
   useEffect(() => {
     let counter = 0;
@@ -358,6 +327,9 @@ export default function StudioPage() {
   }, [addFiles]);
 
   /* ---------- keyboard shortcuts ---------- */
+  // Latest handlers via ref so the once-registered listener never goes stale.
+  const keyHandlersRef = useRef({ undo, redo, exportSvg });
+  keyHandlersRef.current = { undo, redo, exportSvg };
   useEffect(() => {
     const typing = () => {
       const el = document.activeElement as HTMLElement | null;
@@ -365,11 +337,13 @@ export default function StudioPage() {
     };
     const down = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o") { e.preventDefault(); fileInputRef.current?.click(); return; }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "e") { e.preventDefault(); exportSvg(); return; }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "e") { e.preventDefault(); keyHandlersRef.current.exportSvg(); return; }
       if ((e.ctrlKey || e.metaKey) && (e.key === "+" || e.key === "=")) { e.preventDefault(); artboardRef.current?.zoomBy(1.4); return; }
       if ((e.ctrlKey || e.metaKey) && e.key === "-") { e.preventDefault(); artboardRef.current?.zoomBy(1 / 1.4); return; }
       if ((e.ctrlKey || e.metaKey) && e.key === "0") { e.preventDefault(); artboardRef.current?.fit(); return; }
       if (typing()) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) { e.preventDefault(); keyHandlersRef.current.undo(); return; }
+      if ((e.ctrlKey || e.metaKey) && ((e.key.toLowerCase() === "z" && e.shiftKey) || e.key.toLowerCase() === "y")) { e.preventDefault(); keyHandlersRef.current.redo(); return; }
       if (e.code === "Space" && !e.repeat) { e.preventDefault(); setSpaceHeld(true); }
       else if (e.key.toLowerCase() === "v") setTool("select");
       else if (e.key.toLowerCase() === "h") setTool("hand");
@@ -384,8 +358,7 @@ export default function StudioPage() {
     window.addEventListener("keydown", down);
     window.addEventListener("keyup", up);
     return () => { window.removeEventListener("keydown", down); window.removeEventListener("keyup", up); };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active?.id]);
+  }, []);
 
   const loadSample = async () => {
     try {
@@ -400,6 +373,7 @@ export default function StudioPage() {
 
   const toggleLayer = (idx: number) => {
     if (!active?.result) return;
+    beginChange(true);
     const layers = active.result.layers.map((l, i) => (i === idx ? { ...l, visible: !l.visible } : l));
     setItems((prev) => prev.map((i) => (i.id === active.id ? { ...i, result: { ...i.result!, layers } } : i)));
   };
@@ -420,16 +394,14 @@ export default function StudioPage() {
         t={t} lang={lang} setLang={setLang} theme={theme}
         toggleTheme={() => setTheme((x) => (x === "dark" ? "light" : "dark"))}
         onOpen={() => fileInputRef.current?.click()}
-        onSave={handleSave} onExportSvg={exportSvg} onExportEps={exportEps} onZip={exportZip}
+        onUndo={undo} onRedo={redo} canUndo={canUndo} canRedo={canRedo}
+        onExportSvg={exportSvg} onExportEps={exportEps} onZip={exportZip}
         onFit={() => artboardRef.current?.fit()}
         onZoomIn={() => artboardRef.current?.zoomBy(1.4)}
         onZoomOut={() => artboardRef.current?.zoomBy(1 / 1.4)}
         onZoom100={() => artboardRef.current?.actual100()}
         outline={outline} toggleOutline={() => setOutline((v) => !v)}
-        canExport={canExport} user={user} supabaseOk={supabaseConfigured}
-        onSignIn={() => setAuthOpen(true)}
-        onSignOut={async () => { await supabase?.auth.signOut(); }}
-        onHistory={openHistory}
+        canExport={canExport}
       />
 
       <div className="flex-1 flex min-h-0 relative">
@@ -483,7 +455,7 @@ export default function StudioPage() {
                   placeholder={active?.projectName ?? ""} />
               </div>
               <ExportPanel t={t} canExport={canExport} onSvg={exportSvg} onEps={exportEps} onZip={exportZip}
-                onSave={handleSave} saveLabel={t.save} busy={busy} />
+                busy={busy} />
             </div>
           )}
         </aside>
@@ -516,13 +488,6 @@ export default function StudioPage() {
         </div>
       )}
 
-      {authOpen && (
-        <AuthModal t={t} supabase={supabase} onClose={() => setAuthOpen(false)} onMessage={showToast} />
-      )}
-      {historyOpen && (
-        <HistoryModal t={t} projects={projects} loading={projectsLoading}
-          onClose={() => setHistoryOpen(false)} onLoad={loadProject} onDelete={handleDeleteProject} />
-      )}
     </div>
   );
 }

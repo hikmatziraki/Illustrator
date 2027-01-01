@@ -37,6 +37,7 @@ const en = {
   projectName: "Project name",
   confirmDelete: "Delete this saved project?",
   trySample: "Load a sample logo",
+  undo: "Undo", redo: "Redo",
 } as const;
 
 export type Dict = typeof en;
@@ -77,6 +78,7 @@ const fa: Record<keyof typeof en, string> = {
   projectName: "نام پروژه",
   confirmDelete: "این پروژه ذخیره‌شده حذف شود؟",
   trySample: "بارگذاری نمونه لوگو",
+  undo: "بازگردانی (واگرد)", redo: "انجام دوباره",
 };
 
 export const dictionaries: Record<Lang, Dict> = { en, fa: fa as unknown as typeof en };

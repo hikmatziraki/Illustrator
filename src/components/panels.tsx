@@ -1,7 +1,7 @@
 import type { Dict } from "../lib/i18n";
 import type { ColorLayer, TraceSettings } from "../lib/types";
 import { PRESET_LABELS, PRESET_ORDER } from "../lib/presets";
-import { IconEye, IconEyeOff, IconDownload, IconArchive, IconSave, IconX, IconUpload } from "./icons";
+import { IconEye, IconEyeOff, IconDownload, IconArchive, IconX, IconUpload } from "./icons";
 
 function Slider({ label, value, min, max, step = 1, onChange, disabled, fmt }: {
   label: string; value: number; min: number; max: number; step?: number;
@@ -113,9 +113,9 @@ export function LayersPanel({ t, layers, onToggle }: {
   );
 }
 
-export function ExportPanel({ t, canExport, onSvg, onEps, onZip, onSave, saveLabel, busy }: {
+export function ExportPanel({ t, canExport, onSvg, onEps, onZip, busy }: {
   t: Dict; canExport: boolean; onSvg: () => void; onEps: () => void; onZip: () => void;
-  onSave: () => void; saveLabel: string; busy: boolean;
+  busy: boolean;
 }) {
   const btn = "vs-touch w-full min-h-11 rounded-lg font-medium text-sm flex items-center justify-center gap-2 disabled:opacity-40 disabled:pointer-events-none";
   return (
@@ -129,12 +129,7 @@ export function ExportPanel({ t, canExport, onSvg, onEps, onZip, onSave, saveLab
       <button className={`${btn} border vs-line vs-panel2`} disabled={!canExport || busy} onClick={onZip}>
         <IconArchive size={17} />{t.downloadZip}
       </button>
-      <div className="border-t vs-line my-2" />
-      <button className={`${btn} border vs-line vs-panel2`} disabled={!canExport || busy} onClick={onSave}>
-        <IconSave size={17} />{saveLabel}
-      </button>
       <p className="text-xs vs-dim pt-1">{t.epsNote}</p>
-      <p className="text-xs vs-dim">{t.saveNote}</p>
       {!canExport && <p className="text-xs vs-dim">{t.noResult}</p>}
     </div>
   );

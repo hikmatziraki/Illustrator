@@ -3,10 +3,10 @@ import type { Dict } from "../lib/i18n";
 import type { Lang } from "../lib/i18n";
 import {
   LogoMark, IconSelect, IconHand, IconZoom, IconCompare, IconOutline,
-  IconOpen, IconSave, IconUser, IconSun, IconMoon, IconDownload,
+  IconOpen, IconSun, IconMoon, IconDownload, IconUndo, IconRedo,
   IconFit, IconArchive, IconX, IconUpload, IconTrash,
 } from "./icons";
-import type { SupabaseClient, User } from "@supabase/supabase-js";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import type { SavedProject } from "../lib/supabase";
 
 /* ------------------------------------------------ Top bar ------------------------------------------------ */
@@ -17,7 +17,10 @@ interface TopBarProps {
   theme: "dark" | "light";
   toggleTheme: () => void;
   onOpen: () => void;
-  onSave: () => void;
+  onUndo: () => void;
+  onRedo: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
   onExportSvg: () => void;
   onExportEps: () => void;
   onZip: () => void;
@@ -28,11 +31,6 @@ interface TopBarProps {
   outline: boolean;
   toggleOutline: () => void;
   canExport: boolean;
-  user: User | null;
-  supabaseOk: boolean;
-  onSignIn: () => void;
-  onSignOut: () => void;
-  onHistory: () => void;
 }
 
 function Menu({ label, children }: { label: string; children: ReactNode }) {
@@ -78,8 +76,6 @@ export function TopBar(p: TopBarProps) {
 
       <Menu label={t.file}>
         <button className={itemCls} onClick={p.onOpen}><IconOpen size={16} />{t.open}<span className="ms-auto vs-dim text-xs">Ctrl+O</span></button>
-        <button className={itemCls} onClick={p.onSave} disabled={!p.canExport}><IconSave size={16} />{t.save}</button>
-        <button className={itemCls} onClick={p.onHistory} disabled={!p.user}><IconUser size={16} />{t.myProjects}</button>
         <div className="border-t vs-line my-1" />
         <button className={itemCls} onClick={p.onExportSvg} disabled={!p.canExport}><IconDownload size={16} />{t.downloadSvg}<span className="ms-auto vs-dim text-xs">Ctrl+E</span></button>
         <button className={itemCls} onClick={p.onExportEps} disabled={!p.canExport}><IconDownload size={16} />{t.downloadEps}</button>
@@ -108,22 +104,10 @@ export function TopBar(p: TopBarProps) {
           onClick={p.toggleTheme} aria-label={t.theme} title={t.theme}>
           {p.theme === "dark" ? <IconSun size={18} /> : <IconMoon size={18} />}
         </button>
-        {p.user ? (
-          <>
-            <button className="vs-touch h-9 px-2 rounded-md hover:bg-[var(--panel-2)] text-sm max-w-36 truncate" onClick={p.onHistory} title={p.user.email}>
-              {p.user.email}
-            </button>
-            <button className="vs-touch h-9 px-2 rounded-md hover:bg-[var(--panel-2)] text-sm" onClick={p.onSignOut}>{t.signOut}</button>
-          </>
-        ) : (
-          <button className="vs-touch h-9 px-3 rounded-md vs-panel2 border vs-line text-sm flex items-center gap-1.5" onClick={p.onSignIn}>
-            <IconUser size={16} /><span className="hidden sm:inline">{p.supabaseOk ? t.signIn : `${t.signIn} · ${t.guestNote.split(":")[0]}`}</span>
-          </button>
-        )}
-        <button className="vs-touch h-9 px-3 rounded-md vs-accent text-sm font-medium flex items-center gap-1.5"
-          onClick={p.onSave} disabled={!p.canExport} title={p.supabaseOk ? t.save : t.guestNote}>
-          <IconSave size={16} /><span className="hidden sm:inline">{t.save}</span>
-        </button>
+        <button className="vs-touch h-9 w-9 grid place-items-center rounded-md hover:bg-[var(--panel-2)] disabled:opacity-35 disabled:pointer-events-none"
+          onClick={p.onUndo} disabled={!p.canUndo} aria-label={t.undo} title={`${t.undo} (Ctrl+Z)`}><IconUndo size={18} /></button>
+        <button className="vs-touch h-9 w-9 grid place-items-center rounded-md hover:bg-[var(--panel-2)] disabled:opacity-35 disabled:pointer-events-none"
+          onClick={p.onRedo} disabled={!p.canRedo} aria-label={t.redo} title={`${t.redo} (Ctrl+Shift+Z)`}><IconRedo size={18} /></button>
       </div>
     </header>
   );

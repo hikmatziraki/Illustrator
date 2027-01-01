@@ -83,3 +83,10 @@ export const IconPanels = ({ size }: { size?: number }) => (
 export const IconUpload = ({ size }: { size?: number }) => (
   <Svg size={size}><path d="M12 16V4m0 0L8 8m4-4l4 4M4 20h16" /></Svg>
 );
+
+export const IconUndo = ({ size }: { size?: number }) => (
+  <Svg size={size}><path d="M8 5L4 9l4 4" /><path d="M4 9h9a6 6 0 016 6v1" /></Svg>
+);
+export const IconRedo = ({ size }: { size?: number }) => (
+  <Svg size={size}><path d="M16 5l4 4-4 4" /><path d="M20 9h-9a6 6 0 00-6 6v1" /></Svg>
+);
