@@ -1,0 +1,50 @@
+{
+  "name": "vector-studio",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Vector Studio — convert raster images into clean SVG and Illustrator-10-compatible EPS, entirely in the browser.",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "test:engine": "tsx scripts/test-engine.mts",
+    "test:phase1": "tsx scripts/test-phase1-foundation.mts",
+    "test:phase2": "tsx scripts/test-phase2-engine.mts",
+    "test:phase3": "tsx scripts/test-phase3-appearance.mts",
+    "test:typography": "tsx scripts/test-typography.mts",
+    "test:all": "npm run typecheck && npm run test:engine && npm run test:phase1 && npm run test:phase2 && npm run test:phase3 && npm run test:typography",
+    "vendor:vtracer": "node scripts/fetch-vtracer.mjs"
+  },
+  "dependencies": {
+    "@fontsource/inter": "^6.0.3",
+    "@fontsource/roboto-mono": "^6.0.1",
+    "@mediapipe/selfie_segmentation": "^0.1.1675465747",
+    "fast-xml-parser": "^5.12.2",
+    "jszip": "^3.10.2",
+    "next": "^16.5.3",
+    "opentype.js": "^2.0.2",
+    "paper": "^0.17.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "wawoff2": "^2.0.1"
+  },
+  "devDependencies": {
+    "@sparticuz/chromium": "^158.0.1",
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "^22.0.0",
+    "@types/opentype.js": "^1.3.10",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "eslint": "^9.39.5",
+    "eslint-config-next": "^16.5.3",
+    "fake-indexeddb": "^6.2.4",
+    "postcss": "^8.4.0",
+    "puppeteer-core": "^26.3.0",
+    "tailwindcss": "^4.3.5",
+    "tsx": "^4.23.18",
+    "typescript": "^5.9.0"
+  },
+  "license": "MIT"
+}
