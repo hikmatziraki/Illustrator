@@ -1,6 +1,12 @@
 # Vector Studio — Illustrator-parity plan (Phase 0)
 
 Baseline: commit `19a73ff` (Step 3), live at https://vector-studio-beta.vercel.app.
+
+**Phase 1 delivered** (see README “Workspace (Phase 1)”): stable-ID Doc model,
+full menus (Type/Effect hidden until P4), panels incl. Properties/Align/
+Artboards/History, rulers/guides/grid/smart guides, multiple artboards +
+tabs, units/presets, IndexedDB autosave + crash recovery, undo cap 500.
+Verified: 78/78 Step-3 suite + 45/45 Phase-1 suite on the production build.
 Tracing, transparent SVG/EPS/PNG export, parts editing, EN + Dari (RTL) UI exist.
 Supabase stays **off/deferred** — not touched by this plan.
 

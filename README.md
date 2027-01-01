@@ -109,12 +109,30 @@ Push to GitHub, import the repo in Vercel (framework: Next.js), and add the
 two `NEXT_PUBLIC_SUPABASE_*` env vars if you configured Supabase. Without
 them the deployment simply runs in guest mode.
 
+## Workspace (Phase 1)
+
+Beyond tracing/parts editing, the editor now has a full Illustrator-style
+workspace built on a stable-ID document model (`src/lib/doc.ts`):
+
+- Menus: File, Edit, Object, Select, View, Window, Help (Type/Effect arrive
+  in Phase 4 — no dead controls). Keyboard parity: Ctrl+S/P/R/Y/U/A/X/C/V/D,
+  Ctrl+2/3 lock/hide, Ctrl+[/] arrange, Shift+O Artboard tool.
+- Dockable panels: Image Trace, Layers, Properties, Align, Artboards,
+  History (deep undo/redo, cap 500), Export. Window menu shows/hides panels.
+- Multiple artboards (presets A4/Letter/HD/Square/Story/Web or drag with the
+  Artboard tool), document tabs, rulers with drag-to-create guides,
+  grid + snap-to-grid, smart guides + snap-to-point, units (px/in/mm/cm/pt).
+- Autosave to IndexedDB with crash recovery (docs + trace settings);
+  `.vstudio.json` save-as; print via the browser print dialog.
+  Supabase stays off/deferred — local-first only.
+
 ## Tests
 
 ```bash
 npm run test:engine            # VTracer WASM + SVG/EPS exporters, gap holes, knife/translate geometry
 python3 scripts/render-eps.py  # EPS-vs-SVG geometry compare (pure-Python PS-subset renderer)
 node scripts/browser-test.mjs  # full headless-Chromium suite (requires a running server + puppeteer env)
+node scripts/browser-test-phase1.mjs  # Phase 1 workspace checks (menus, rulers, guides, artboards, tabs, recovery)
 ```
 
 Verified during development (2027-01-01), full details in git history:
@@ -127,6 +145,10 @@ Verified during development (2027-01-01), full details in git history:
   all four EPS files render matching the SVG (mean abs. diff ≤ 0.43).
 - ✅ Production build (`next build`) passes TypeScript + bundling, worker
   and WASM assets included.
+- ✅ **Phase 1: 45/45 workspace checks** (`browser-test-phase1.mjs`): menus,
+  rulers toggle + drag-to-create guides + double-click delete, grid,
+  Ctrl+Y outline, artboard presets, document tabs, IndexedDB crash
+  recovery after reload, deep undo/redo, Ctrl+S save.
 - ✅ **78/78 browser checks on the production build** (`next start`):
   tracing, presets/sliders, undo/redo, queue, drag & drop, paste, Dari RTL,
   transparent exports, **enclosed-gap see-through in PNG/SVG/EPS**,

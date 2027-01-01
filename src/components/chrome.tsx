@@ -4,12 +4,21 @@ import type { Lang } from "../lib/i18n";
 import {
   LogoMark, IconSelect, IconHand, IconZoom, IconCompare, IconOutline,
   IconOpen, IconSun, IconMoon, IconDownload, IconUndo, IconRedo, IconEraser, IconImage, IconKnife, IconLasso,
-  IconFit, IconArchive, IconX, IconUpload, IconTrash,
+  IconFit, IconArchive, IconX, IconUpload, IconTrash, IconArtboard,
 } from "./icons";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { SavedProject } from "../lib/supabase";
+import type { AlignMode } from "../lib/doc";
+
+export type PanelTab = "trace" | "layers" | "export" | "properties" | "align" | "artboards" | "history";
 
 /* ------------------------------------------------ Top bar ------------------------------------------------ */
+export interface WsFlags {
+  rulers: boolean; gridShow: boolean; snapGrid: boolean; snapPoint: boolean;
+  smartGuides: boolean; guidesLocked: boolean; hasGuides: boolean;
+}
+export type WsFlagKey = "rulers" | "gridShow" | "snapGrid" | "snapPoint" | "smartGuides" | "guidesLocked";
+
 interface TopBarProps {
   t: Dict;
   lang: Lang;
@@ -17,10 +26,38 @@ interface TopBarProps {
   theme: "dark" | "light";
   toggleTheme: () => void;
   onOpen: () => void;
+  onNew: () => void;
+  onSave: () => void;
+  onSaveAs: () => void;
+  onRevert: () => void;
+  onPrint: () => void;
+  onDocumentSetup: () => void;
   onUndo: () => void;
   onRedo: () => void;
   canUndo: boolean;
   canRedo: boolean;
+  onCut: () => void;
+  onCopy: () => void;
+  onPasteInPlace: () => void;
+  onPasteOffset: () => void;
+  onDuplicate: () => void;
+  onSelectAll: () => void;
+  onDeselect: () => void;
+  onSelectInverse: () => void;
+  onGroup: () => void;
+  onUngroup: () => void;
+  onLockSelection: () => void;
+  onUnlockAll: () => void;
+  onHideSelection: () => void;
+  onShowAll: () => void;
+  onArrangeFront: () => void;
+  onArrangeForward: () => void;
+  onArrangeBackward: () => void;
+  onArrangeBack: () => void;
+  onAlign: (m: AlignMode) => void;
+  onDistribute: (a: "x" | "y") => void;
+  hasSelection: boolean;
+  hasDoc: boolean;
   onExportSvg: () => void;
   onExportEps: () => void;
   onExportPng: () => void;
@@ -31,6 +68,14 @@ interface TopBarProps {
   onZoom100: () => void;
   outline: boolean;
   toggleOutline: () => void;
+  ws: WsFlags;
+  onToggleWs: (k: WsFlagKey) => void;
+  onClearGuides: () => void;
+  dockHidden: boolean;
+  onOpenPanel: (tab: PanelTab) => void;
+  onToggleDock: () => void;
+  onShowShortcuts: () => void;
+  onShowAbout: () => void;
   canExport: boolean;
 }
 
@@ -44,15 +89,15 @@ function Menu({ label, children }: { label: string; children: ReactNode }) {
     return () => document.removeEventListener("mousedown", close);
   }, [open]);
   return (
-    <div className="relative" ref={ref}>
+    <div className="relative flex-none" ref={ref}>
       <button
-        className="vs-touch px-1.5 sm:px-3 h-9 rounded-md hover:bg-[var(--panel-2)] text-[13px] sm:text-sm"
+        className="vs-touch px-1.5 sm:px-2.5 h-9 rounded-md hover:bg-[var(--panel-2)] text-[13px] sm:text-sm whitespace-nowrap"
         onClick={() => setOpen((v) => !v)}
       >
         {label}
       </button>
       {open && (
-        <div className="absolute top-full mt-1 min-w-56 rounded-lg border vs-line vs-panel shadow-2xl z-50 p-1 text-sm"
+        <div className="absolute top-full mt-1 min-w-56 max-w-[92vw] rounded-lg border vs-line vs-panel shadow-2xl z-50 p-1 text-sm"
           onClick={() => setOpen(false)}>
           {children}
         </div>
@@ -62,12 +107,26 @@ function Menu({ label, children }: { label: string; children: ReactNode }) {
 }
 
 const itemCls = "flex w-full items-center gap-2 rounded-md px-3 py-2 text-start hover:bg-[var(--panel-2)] disabled:opacity-40 disabled:pointer-events-none min-h-[44px] md:min-h-0";
+const sep = <div className="border-t vs-line my-1" />;
+
+function MI({ children, shortcut, onClick, disabled, checked }: {
+  children: ReactNode; shortcut?: string; onClick?: () => void; disabled?: boolean; checked?: boolean;
+}) {
+  return (
+    <button className={itemCls} disabled={disabled} onClick={onClick} aria-checked={checked}>
+      <span className="w-4 flex-none text-center" aria-hidden>{checked ? "✓" : ""}</span>
+      <span className="flex-1 whitespace-nowrap">{children}</span>
+      {shortcut && <span className="vs-dim text-xs ms-2">{shortcut}</span>}
+    </button>
+  );
+}
 
 export function TopBar(p: TopBarProps) {
   const { t } = p;
+  const sel = p.hasSelection;
   return (
-    <header className="vs-panel border-b vs-line h-12 flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-3 relative z-30 flex-none overflow-hidden">
-      <div className="flex items-center gap-2 me-1 sm:me-3">
+    <header className="vs-panel border-b vs-line h-12 flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-3 relative z-30 flex-none overflow-x-auto vs-scroll">
+      <div className="flex items-center gap-2 me-1 sm:me-2 flex-none">
         <LogoMark />
         <div className="leading-tight hidden min-[400px]:block">
           <div className="font-semibold text-[15px]">{t.appName}</div>
@@ -76,23 +135,99 @@ export function TopBar(p: TopBarProps) {
       </div>
 
       <Menu label={t.file}>
-        <button className={itemCls} onClick={p.onOpen}><IconOpen size={16} />{t.open}<span className="ms-auto vs-dim text-xs">Ctrl+O</span></button>
-        <div className="border-t vs-line my-1" />
-        <button className={itemCls} onClick={p.onExportSvg} disabled={!p.canExport}><IconDownload size={16} />{t.downloadSvg}<span className="ms-auto vs-dim text-xs">Ctrl+E</span></button>
-        <button className={itemCls} onClick={p.onExportEps} disabled={!p.canExport}><IconDownload size={16} />{t.downloadEps}</button>
-        <button className={itemCls} onClick={p.onExportPng} disabled={!p.canExport}><IconImage size={16} />{t.downloadPng}</button>
-        <button className={itemCls} onClick={p.onZip} disabled={!p.canExport}><IconArchive size={16} />{t.downloadZip}</button>
+        <MI onClick={p.onNew}>{t.newDoc}</MI>
+        <MI onClick={p.onOpen} shortcut="Ctrl+O">{t.open}</MI>
+        <MI onClick={p.onSave} shortcut="Ctrl+S" disabled={!p.hasDoc}>{t.saveDoc}</MI>
+        <MI onClick={p.onSaveAs} disabled={!p.hasDoc}>{t.saveAsDoc}</MI>
+        <MI onClick={p.onRevert} disabled={!p.hasDoc}>{t.revertDoc}</MI>
+        {sep}
+        <MI onClick={p.onExportSvg} shortcut="Ctrl+E" disabled={!p.canExport}>{t.downloadSvg}</MI>
+        <MI onClick={p.onExportEps} disabled={!p.canExport}>{t.downloadEps}</MI>
+        <MI onClick={p.onExportPng} disabled={!p.canExport}>{t.downloadPng}</MI>
+        <MI onClick={p.onZip} disabled={!p.canExport}>{t.downloadZip}</MI>
+        {sep}
+        <MI onClick={p.onPrint} shortcut="Ctrl+P" disabled={!p.canExport}>{t.printDoc}</MI>
+        <MI onClick={p.onDocumentSetup} disabled={!p.hasDoc}>{t.documentSetup}</MI>
+      </Menu>
+
+      <Menu label={t.edit}>
+        <MI onClick={p.onUndo} shortcut="Ctrl+Z" disabled={!p.canUndo}>{t.undo}</MI>
+        <MI onClick={p.onRedo} shortcut="Ctrl+Shift+Z" disabled={!p.canRedo}>{t.redo}</MI>
+        {sep}
+        <MI onClick={p.onCut} shortcut="Ctrl+X" disabled={!sel}>{t.cut}</MI>
+        <MI onClick={p.onCopy} shortcut="Ctrl+C" disabled={!sel}>{t.copy}</MI>
+        <MI onClick={p.onPasteInPlace} shortcut="Ctrl+Shift+V">{t.pasteInPlace}</MI>
+        <MI onClick={p.onPasteOffset} shortcut="Ctrl+V">{t.paste}</MI>
+        <MI onClick={p.onDuplicate} shortcut="Ctrl+D" disabled={!sel}>{t.duplicate}</MI>
+        {sep}
+        <MI onClick={p.onDeselect} shortcut="Ctrl+Shift+A" disabled={!sel}>{t.deselect}</MI>
+      </Menu>
+
+      <Menu label={t.object}>
+        <MI onClick={p.onGroup} shortcut="Ctrl+G" disabled={!sel}>{t.group}</MI>
+        <MI onClick={p.onUngroup} shortcut="Ctrl+Shift+G" disabled={!sel}>{t.ungroup}</MI>
+        {sep}
+        <MI onClick={p.onLockSelection} shortcut="Ctrl+2" disabled={!sel}>{t.lockSelection}</MI>
+        <MI onClick={p.onUnlockAll}>{t.unlockAll}</MI>
+        <MI onClick={p.onHideSelection} shortcut="Ctrl+3" disabled={!sel}>{t.hideSelection}</MI>
+        <MI onClick={p.onShowAll}>{t.showAll}</MI>
+        {sep}
+        <MI onClick={p.onArrangeFront} shortcut="Ctrl+Alt+]" disabled={!sel}>{t.arrangeFront}</MI>
+        <MI onClick={p.onArrangeForward} shortcut="Ctrl+]" disabled={!sel}>{t.arrangeForward}</MI>
+        <MI onClick={p.onArrangeBackward} shortcut="Ctrl+[" disabled={!sel}>{t.arrangeBackward}</MI>
+        <MI onClick={p.onArrangeBack} shortcut="Ctrl+Alt+[" disabled={!sel}>{t.arrangeBack}</MI>
+        {sep}
+        <MI onClick={() => p.onAlign("left")} disabled={!sel}>{t.alignLeft}</MI>
+        <MI onClick={() => p.onAlign("centerH")} disabled={!sel}>{t.alignCenterH}</MI>
+        <MI onClick={() => p.onAlign("right")} disabled={!sel}>{t.alignRight}</MI>
+        <MI onClick={() => p.onAlign("top")} disabled={!sel}>{t.alignTop}</MI>
+        <MI onClick={() => p.onAlign("centerV")} disabled={!sel}>{t.alignCenterV}</MI>
+        <MI onClick={() => p.onAlign("bottom")} disabled={!sel}>{t.alignBottom}</MI>
+        <MI onClick={() => p.onDistribute("x")} disabled={!sel}>{t.distributeH}</MI>
+        <MI onClick={() => p.onDistribute("y")} disabled={!sel}>{t.distributeV}</MI>
+      </Menu>
+
+      <Menu label={t.selectMenu}>
+        <MI onClick={p.onSelectAll} shortcut="Ctrl+A" disabled={!p.hasDoc}>{t.selectAll}</MI>
+        <MI onClick={p.onDeselect} shortcut="Ctrl+Shift+A" disabled={!sel}>{t.deselect}</MI>
+        <MI onClick={p.onSelectInverse} disabled={!p.hasDoc}>{t.selectInverse}</MI>
       </Menu>
 
       <Menu label={t.view}>
-        <button className={itemCls} onClick={p.onZoomIn}><IconZoom size={16} />{t.zoomIn}<span className="ms-auto vs-dim text-xs">Ctrl++</span></button>
-        <button className={itemCls} onClick={p.onZoomOut}><IconZoom size={16} />{t.zoomOut}<span className="ms-auto vs-dim text-xs">Ctrl+−</span></button>
-        <button className={itemCls} onClick={p.onZoom100}>{t.actual}<span className="ms-auto vs-dim text-xs">Ctrl+0</span></button>
-        <button className={itemCls} onClick={p.onFit}><IconFit size={16} />{t.fit}</button>
-        <button className={itemCls} onClick={p.toggleOutline} aria-pressed={p.outline}><IconOutline size={16} />{t.outline}</button>
+        <MI onClick={p.onZoomIn} shortcut="Ctrl++"><IconZoom size={16} />{t.zoomIn}</MI>
+        <MI onClick={p.onZoomOut} shortcut="Ctrl+−"><IconZoom size={16} />{t.zoomOut}</MI>
+        <MI onClick={p.onZoom100} shortcut="Ctrl+0">{t.actual}</MI>
+        <MI onClick={p.onFit}><IconFit size={16} />{t.fit}</MI>
+        <MI onClick={p.toggleOutline} shortcut="Ctrl+Y" checked={p.outline}><IconOutline size={16} />{t.outline}</MI>
+        {sep}
+        <MI onClick={() => p.onToggleWs("rulers")} shortcut="Ctrl+R" checked={p.ws.rulers}>{t.rulers}</MI>
+        <MI onClick={() => p.onToggleWs("gridShow")} checked={p.ws.gridShow}>{t.showGrid}</MI>
+        <MI onClick={() => p.onToggleWs("snapGrid")} checked={p.ws.snapGrid}>{t.snapToGrid}</MI>
+        <MI onClick={() => p.onToggleWs("snapPoint")} checked={p.ws.snapPoint}>{t.snapToPoint}</MI>
+        <MI onClick={() => p.onToggleWs("smartGuides")} shortcut="Ctrl+U" checked={p.ws.smartGuides}>{t.smartGuides}</MI>
+        {sep}
+        <MI onClick={() => p.onToggleWs("guidesLocked")} checked={p.ws.guidesLocked} disabled={!p.ws.hasGuides}>{t.lockGuides}</MI>
+        <MI onClick={p.onClearGuides} disabled={!p.ws.hasGuides}>{t.clearGuides}</MI>
       </Menu>
 
-      <div className="ms-auto flex items-center gap-1 sm:gap-2">
+      <Menu label={t.windowMenu}>
+        <MI onClick={() => p.onOpenPanel("trace")}>{t.imageTrace}</MI>
+        <MI onClick={() => p.onOpenPanel("layers")}>{t.colorLayers}</MI>
+        <MI onClick={() => p.onOpenPanel("properties")}>{t.properties}</MI>
+        <MI onClick={() => p.onOpenPanel("align")}>{t.alignPanel}</MI>
+        <MI onClick={() => p.onOpenPanel("artboards")}>{t.artboardsPanel}</MI>
+        <MI onClick={() => p.onOpenPanel("history")}>{t.historyPanel}</MI>
+        <MI onClick={() => p.onOpenPanel("export")}>{t.export}</MI>
+        {sep}
+        <MI onClick={p.onToggleDock} checked={!p.dockHidden}>{p.dockHidden ? t.showPanels : t.hidePanels}</MI>
+      </Menu>
+
+      <Menu label={t.help}>
+        <MI onClick={p.onShowShortcuts}>{t.keyboardShortcuts}</MI>
+        <MI onClick={p.onShowAbout}>{t.about}</MI>
+      </Menu>
+
+      <div className="ms-auto flex items-center gap-1 sm:gap-2 flex-none">
         <select
           aria-label={t.language}
           value={p.lang}
@@ -116,7 +251,7 @@ export function TopBar(p: TopBarProps) {
 }
 
 /* ------------------------------------------------ Toolbar ------------------------------------------------ */
-export type Tool = "select" | "hand" | "zoom" | "eraser" | "knife" | "lasso";
+export type Tool = "select" | "hand" | "zoom" | "eraser" | "knife" | "lasso" | "artboard";
 interface ToolbarProps {
   t: Dict;
   tool: Tool;
@@ -143,6 +278,7 @@ export function Toolbar(p: ToolbarProps) {
       <button className={`${btn} vs-tool`} data-active={p.tool === "eraser"} onClick={() => p.setTool("eraser")} title={`${p.t.magicEraser} (E)`} aria-pressed={p.tool === "eraser"}><IconEraser /></button>
       <button className={`${btn} vs-tool`} data-active={p.tool === "knife"} onClick={() => p.setTool("knife")} title={`${p.t.knife} (K)`} aria-pressed={p.tool === "knife"}><IconKnife /></button>
       <button className={`${btn} vs-tool`} data-active={p.tool === "lasso"} onClick={() => p.setTool("lasso")} title={`${p.t.lasso} (L)`} aria-pressed={p.tool === "lasso"}><IconLasso /></button>
+      <button className={`${btn} vs-tool`} data-active={p.tool === "artboard"} onClick={() => p.setTool("artboard")} title={`${p.t.artboardTool} (Shift+O)`} aria-pressed={p.tool === "artboard"}><IconArtboard /></button>
       <button className={`${btn} vs-tool`} data-active={p.outline} onClick={p.toggleOutline} title={p.t.outline} aria-pressed={p.outline}><IconOutline /></button>
       <button className={`${btn} vs-tool`} onClick={p.onFit} title={p.t.fit}><IconFit /></button>
     </nav>

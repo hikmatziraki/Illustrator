@@ -80,6 +80,13 @@ export const IconArchive = ({ size }: { size?: number }) => (
 export const IconPanels = ({ size }: { size?: number }) => (
   <Svg size={size}><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M15 4v16" /><path d="M18 8h.01M18 12h.01" /></Svg>
 );
+export const IconArtboard = ({ size }: { size?: number }) => (
+  <svg width={size ?? 20} height={size ?? 20} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+    <path d="M6 3v3M6 18v3M18 3v3M18 18v3M3 6h3M18 6h3M3 18h3M18 18h3" />
+    <rect x="6" y="6" width="12" height="12" />
+  </svg>
+);
+
 export const IconUpload = ({ size }: { size?: number }) => (
   <Svg size={size}><path d="M12 16V4m0 0L8 8m4-4l4 4M4 20h16" /></Svg>
 );

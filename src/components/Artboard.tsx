@@ -1,8 +1,9 @@
 import {
-  forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState,
+  forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, Fragment,
 } from "react";
 import type { QueueItem } from "../lib/types";
 import { anchorsOf, backgroundPathKeys, pathBBox, type Pt } from "../lib/svg";
+import { docBounds, formatLen, unitFactor, type Doc } from "../lib/doc";
 import { LogoMark, IconUpload } from "./icons";
 import type { Tool } from "./chrome";
 import type { Dict } from "../lib/i18n";
@@ -10,6 +11,7 @@ import type { Dict } from "../lib/i18n";
 export interface ArtboardHandle {
   fit: () => void;
   zoomBy: (factor: number) => void;
+  zoomTo: (factor: number) => void;
   zoomToPct: (pct: number) => void;
   actual100: () => void;
 }
@@ -39,7 +41,15 @@ interface Props {
   onBrowse: () => void;
   onSample: () => void;
   onZoomPct: (pct: number) => void;
+  doc?: Doc | null;
+  onGuideCreate?: (axis: "x" | "y", pos: number) => void;
+  onGuideMove?: (id: string, pos: number) => void;
+  onGuideDelete?: (id: string) => void;
+  onArtboardSelect?: (id: string) => void;
+  onArtboardCreate?: (x: number, y: number, w: number, h: number) => void;
 }
+
+const CAL = 18; // ruler thickness (px)
 
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 
@@ -58,7 +68,12 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
   const [wipe, setWipe] = useState(0.5);
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const pinch = useRef<{ dist: number; mx: number; my: number } | null>(null);
-  const mode = useRef<"pan" | "wipe" | "box" | "lasso" | "knife" | "move" | null>(null);
+  const mode = useRef<"pan" | "wipe" | "box" | "lasso" | "knife" | "move" | "guideNew" | "guideMove" | "abNew" | null>(null);
+  const [guidePreview, setGuidePreview] = useState<{ axis: "x" | "y"; pos: number } | null>(null);
+  const guideDrag = useRef<{ axis: "x" | "y"; id?: string; from?: number } | null>(null);
+  const [abRect, setAbRect] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  const [smart, setSmart] = useState<{ x: number[]; y: number[]; pt?: Pt } | null>(null);
+  const dragBBox = useRef<{ minX: number; minY: number; maxX: number; maxY: number } | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const [box, setBox] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const [lassoPts, setLassoPts] = useState<Pt[] | null>(null);
@@ -74,11 +89,16 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
   const ih = result?.height ?? p.item?.height ?? 600;
   const { cw, ch } = size;
   const vhRatio = ch / Math.max(1, cw);
-  // viewBox width that fits the whole image inside the container
-  const fitVw = Math.max(iw, ih / vhRatio) * 1.04;
+  const bnds = p.doc ? docBounds(p.doc) : null;
+  const bw = bnds && bnds.w > 0 ? bnds.w : iw;
+  const bh = bnds && bnds.h > 0 ? bnds.h : ih;
+  const bcx = bnds ? bnds.x + bnds.w / 2 : iw / 2;
+  const bcy = bnds ? bnds.y + bnds.h / 2 : ih / 2;
+  // viewBox width that fits the whole canvas (all artboards) in the container
+  const fitVw = Math.max(bw, bh / vhRatio) * 1.04;
   const effTool: Tool = p.spaceHeld ? "hand" : p.tool;
 
-  const cur = view ?? { cx: iw / 2, cy: ih / 2, vw: fitVw };
+  const cur = view ?? { cx: bcx, cy: bcy, vw: fitVw };
   const vh = cur.vw * vhRatio;
   const zoomPct = clamp((fitVw / cur.vw) * 100, 5, 6400);
 
@@ -96,7 +116,7 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
 
   const zoomAt = useCallback((newVw: number, ax: number, ay: number) => {
     setView((v) => {
-      const base = v ?? { cx: iw / 2, cy: ih / 2, vw: fitVw };
+      const base = v ?? { cx: bcx, cy: bcy, vw: fitVw };
       const vw = clamp(newVw, fitVw / 64, fitVw * 20); // 6400% .. 5%
       const fx = ax / Math.max(1, cw) - 0.5;
       const fy = ay / Math.max(1, ch) - 0.5;
@@ -106,7 +126,7 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
         cy: base.cy + fy * (base.vw * vhRatio - vw * vhRatio),
       };
     });
-  }, [iw, ih, fitVw, cw, ch, vhRatio]);
+  }, [bcx, bcy, fitVw, cw, ch, vhRatio]);
 
   const apiZoom = useCallback((factor: number) => {
     zoomAt(cur.vw / factor, cw / 2, ch / 2);
@@ -115,6 +135,7 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
   useImperativeHandle(ref, () => ({
     fit: () => setView(null),
     zoomBy: (f: number) => apiZoom(f),
+    zoomTo: (f: number) => zoomAt(fitVw / Math.max(0.01, f), cw / 2, ch / 2),
     zoomToPct: (pct: number) => zoomAt(fitVw / (clamp(pct, 5, 6400) / 100), cw / 2, ch / 2),
     actual100: () => zoomAt(fitVw, cw / 2, ch / 2),
   }), [apiZoom, zoomAt, fitVw, cw, ch]);
@@ -133,13 +154,13 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
     return () => el.removeEventListener("wheel", onWheel);
   });
 
-  const local = (e: React.PointerEvent) => {
+  const local = (e: { clientX: number; clientY: number }) => {
     const r = wrapRef.current!.getBoundingClientRect();
     return { x: e.clientX - r.left, y: e.clientY - r.top };
   };
 
   /** Precise pointer -> SVG user units (honours preserveAspectRatio meet). */
-  const svgPoint = (e: React.PointerEvent): Pt => {
+  const svgPoint = (e: { clientX: number; clientY: number }): Pt => {
     const svg = svgRef.current;
     const ctm = svg?.getScreenCTM();
     if (svg && ctm) {
@@ -215,6 +236,47 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
       const sx = ((wipe * iw - (cur.cx - cur.vw / 2)) / cur.vw) * cw;
       if (Math.abs(pt.x - sx) < 18) { mode.current = "wipe"; setDragging(true); return; }
     }
+    const ws = p.doc?.workspace;
+    const docPerPx = cur.vw / Math.max(1, cw);
+    if (effTool === "select" && ws?.rulers && p.onGuideCreate && pointers.current.size === 1) {
+      if (pt.y < CAL && pt.x >= CAL) {
+        const sp = svgPoint(e);
+        guideDrag.current = { axis: "x" };
+        setGuidePreview({ axis: "x", pos: sp.x });
+        mode.current = "guideNew"; setDragging(true);
+        return;
+      }
+      if (pt.x < CAL && pt.y >= CAL) {
+        const sp = svgPoint(e);
+        guideDrag.current = { axis: "y" };
+        setGuidePreview({ axis: "y", pos: sp.y });
+        mode.current = "guideNew"; setDragging(true);
+        return;
+      }
+    }
+    if (effTool === "select" && ws && !ws.guidesLocked && (p.onGuideMove || p.onGuideDelete)) {
+      const sp = svgPoint(e);
+      const th = 8 * docPerPx;
+      const g = ws.guides.find((gg) => (gg.axis === "x" ? Math.abs(sp.x - gg.pos) <= th : Math.abs(sp.y - gg.pos) <= th));
+      if (g) {
+        guideDrag.current = { axis: g.axis, id: g.id, from: g.pos };
+        setGuidePreview({ axis: g.axis, pos: g.pos });
+        mode.current = "guideMove"; setDragging(true);
+        return;
+      }
+    }
+    if (effTool === "artboard" && p.doc) {
+      const sp = svgPoint(e);
+      const hitAb = [...p.doc.artboards].reverse().find((a) => sp.x >= a.x && sp.x <= a.x + a.w && sp.y >= a.y && sp.y <= a.y + a.h);
+      if (hitAb) {
+        p.onArtboardSelect?.(hitAb.id);
+        pointers.current.delete(e.pointerId);
+        return;
+      }
+      setAbRect({ x0: sp.x, y0: sp.y, x1: sp.x, y1: sp.y });
+      mode.current = "abNew"; setDragging(true);
+      return;
+    }
     if (effTool === "eraser") {
       const pth = (e.target as Element).closest?.("path[data-layer]");
       if (pth) {
@@ -255,6 +317,11 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
           }
           dragKeys.current = keys;
           dragStart.current = svgPoint(e);
+          {
+            const bb = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+            keys.forEach((k) => { const en = hitCache.get(k); if (en?.bbox) { bb.minX = Math.min(bb.minX, en.bbox.minX); bb.minY = Math.min(bb.minY, en.bbox.minY); bb.maxX = Math.max(bb.maxX, en.bbox.maxX); bb.maxY = Math.max(bb.maxY, en.bbox.maxY); } });
+            dragBBox.current = Number.isFinite(bb.minX) ? bb : null;
+          }
           setDragDelta(null);
           mode.current = "move"; setDragging(true);
           return;
@@ -293,9 +360,84 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
       setWipe(clamp(svgX / iw, 0.02, 0.98));
       return;
     }
+    if (mode.current === "guideNew" || mode.current === "guideMove") {
+      const axis = guideDrag.current?.axis ?? guidePreview?.axis ?? "x";
+      const sp = svgPoint(e);
+      setGuidePreview({ axis, pos: axis === "x" ? sp.x : sp.y });
+      return;
+    }
+    if (mode.current === "abNew") {
+      const now = svgPoint(e);
+      setAbRect((r) => (r ? { ...r, x1: now.x, y1: now.y } : r));
+      return;
+    }
     if (mode.current === "move" && dragStart.current) {
       const now = svgPoint(e);
-      setDragDelta({ dx: now.x - dragStart.current.x, dy: now.y - dragStart.current.y, keys: dragKeys.current });
+      let dx = now.x - dragStart.current.x;
+      let dy = now.y - dragStart.current.y;
+      const ws = p.doc?.workspace;
+      const bb = dragBBox.current;
+      if (bb && ws) {
+        const th = 7 * (cur.vw / Math.max(1, cw)); // ~7 screen px in doc units
+        if (ws.snapGrid && ws.gridSpacing > 0) {
+          const g = ws.gridSpacing;
+          dx = Math.round((bb.minX + dx) / g) * g - bb.minX;
+          dy = Math.round((bb.minY + dy) / g) * g - bb.minY;
+        }
+        const notes: { x: number[]; y: number[]; pt?: Pt } = { x: [], y: [] };
+        if (ws.smartGuides) {
+          const selSet = new Set(dragKeys.current);
+          let bestX: { d: number; at: number } | null = null;
+          let bestY: { d: number; at: number } | null = null;
+          const considerX = (at: number) => {
+            for (const edge of [bb.minX + dx, (bb.minX + bb.maxX) / 2 + dx, bb.maxX + dx]) {
+              const d = at - edge;
+              if (Math.abs(d) <= th && (!bestX || Math.abs(d) < Math.abs(bestX.d))) bestX = { d, at };
+            }
+          };
+          const considerY = (at: number) => {
+            for (const edge of [bb.minY + dy, (bb.minY + bb.maxY) / 2 + dy, bb.maxY + dy]) {
+              const d = at - edge;
+              if (Math.abs(d) <= th && (!bestY || Math.abs(d) < Math.abs(bestY.d))) bestY = { d, at };
+            }
+          };
+          hitCache.forEach((en, k) => {
+            if (selSet.has(k) || !en.bbox) return;
+            considerX(en.bbox.minX); considerX((en.bbox.minX + en.bbox.maxX) / 2); considerX(en.bbox.maxX);
+            considerY(en.bbox.minY); considerY((en.bbox.minY + en.bbox.maxY) / 2); considerY(en.bbox.maxY);
+          });
+          (p.doc?.artboards ?? []).forEach((a) => {
+            considerX(a.x); considerX(a.x + a.w / 2); considerX(a.x + a.w);
+            considerY(a.y); considerY(a.y + a.h / 2); considerY(a.y + a.h);
+          });
+          if (bestX) { dx += (bestX as { d: number }).d; notes.x.push((bestX as { at: number }).at); }
+          if (bestY) { dy += (bestY as { d: number }).d; notes.y.push((bestY as { at: number }).at); }
+        }
+        if (ws.snapPoint) {
+          const selSet = new Set(dragKeys.current);
+          const mine: Pt[] = [];
+          dragKeys.current.forEach((k) => { const en = hitCache.get(k); if (en) for (const a of en.anchors) { if (mine.length < 400) mine.push(a); } });
+          let best: { ddx: number; ddy: number; at: Pt; dist: number } | null = null;
+          let checked = 0;
+          hitCache.forEach((en, k) => {
+            if (selSet.has(k)) return;
+            for (const a of en.anchors) {
+              if (++checked > 8000) return;
+              for (const m of mine) {
+                const ddx = a.x - (m.x + dx), ddy = a.y - (m.y + dy);
+                const dist = Math.hypot(ddx, ddy);
+                if (dist <= th && (!best || dist < best.dist)) best = { ddx, ddy, at: a, dist };
+              }
+            }
+          });
+          if (best) {
+            const b = best as { ddx: number; ddy: number; at: Pt };
+            dx += b.ddx; dy += b.ddy; notes.pt = b.at;
+          }
+        }
+        setSmart(notes.x.length || notes.y.length || notes.pt ? notes : null);
+      }
+      setDragDelta({ dx, dy, keys: dragKeys.current });
       return;
     }
     if (mode.current === "box") {
@@ -354,8 +496,19 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
       if (mode.current === "knife" && knifePts && knifePts.length >= 2) {
         p.onKnifeStroke(knifePts);
       }
+      if (mode.current === "guideNew" && guidePreview) p.onGuideCreate?.(guidePreview.axis, guidePreview.pos);
+      if (mode.current === "guideMove" && guidePreview && guideDrag.current?.id && guideDrag.current.from !== undefined && Math.abs(guidePreview.pos - guideDrag.current.from) > 0.01) {
+        p.onGuideMove?.(guideDrag.current.id, guidePreview.pos);
+      }
+      if (mode.current === "abNew" && abRect) {
+        const ax0 = Math.min(abRect.x0, abRect.x1), ay0 = Math.min(abRect.y0, abRect.y1);
+        const aw = Math.abs(abRect.x1 - abRect.x0), ah = Math.abs(abRect.y1 - abRect.y0);
+        if (aw > 10 && ah > 10) p.onArtboardCreate?.(ax0, ay0, aw, ah);
+      }
       mode.current = null; setDragging(false);
       setBox(null); setLassoPts(null); setKnifePts(null); setDragDelta(null);
+      setGuidePreview(null); setAbRect(null); setSmart(null);
+      guideDrag.current = null; dragBBox.current = null;
       dragStart.current = null; dragKeys.current = [];
       (onMove as { _prev?: { x: number; y: number } })._prev = undefined;
     }
@@ -373,9 +526,31 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
     return all.filter((_, i) => i % step === 0);
   }, [p.outline, result]);
 
+  const wsNow = p.doc?.workspace;
+  const gridG = wsNow && wsNow.gridSpacing > 0 ? wsNow.gridSpacing : 50;
+  const gridVisible = !!wsNow?.gridShow && gridG * (cw / Math.max(1, cur.vw)) >= 5;
+  const lineTop = bnds ? bnds.y - bh * 0.05 : -ih * 0.06;
+  const lineBot = bnds ? bnds.y + bh * 1.05 : ih * 1.06;
+  const lineLeft = bnds ? bnds.x - bw * 0.05 : -iw * 0.06;
+  const lineRight = bnds ? bnds.x + bw * 1.05 : iw * 1.06;
+  const rulerTicks = (lo: number, hi: number, ppd: number) => {
+    const steps = [0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000];
+    const step = steps.find((v) => v * ppd >= 56) ?? 20000;
+    const out: number[] = [];
+    for (let v = Math.ceil(lo / step) * step; v <= hi && out.length < 220; v += step) out.push(v);
+    return out;
+  };
+  const tX = rulerTicks(cur.cx - cur.vw / 2, cur.cx + cur.vw / 2, cw / cur.vw);
+  const tY = rulerTicks(cur.cy - vh / 2, cur.cy + vh / 2, ch / Math.max(1, vh));
+  const unitShort = (v: number) => {
+    const u = p.doc?.units ?? "px";
+    const n = v / unitFactor(u);
+    return `${Number.isInteger(n) ? n : n.toFixed(1)}${u}`;
+  };
+
   const cursor = dragging && mode.current !== "move" && mode.current !== "box" && mode.current !== "lasso" && mode.current !== "knife" ? "grabbing"
     : effTool === "hand" ? "grab" : effTool === "zoom" ? "zoom-in"
-    : effTool === "eraser" || effTool === "knife" || effTool === "lasso" ? "crosshair" : "default";
+    : effTool === "eraser" || effTool === "knife" || effTool === "lasso" || effTool === "artboard" ? "crosshair" : "default";
   const showChecker = !!result && (p.exportTransparent || p.removeBackground);
   const tile = Math.max(6, iw * 0.022);
   const viewBox = `${cur.cx - cur.vw / 2} ${cur.cy - vh / 2} ${cur.vw} ${vh}`;
@@ -385,6 +560,15 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
       style={{ cursor }}
       onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
       onDoubleClick={(e) => {
+        {
+          const ws2 = p.doc?.workspace;
+          if (ws2 && !ws2.guidesLocked && p.onGuideDelete && p.item) {
+            const sp = svgPoint(e);
+            const th = 8 * (cur.vw / Math.max(1, cw));
+            const g = ws2.guides.find((gg) => (gg.axis === "x" ? Math.abs(sp.x - gg.pos) <= th : Math.abs(sp.y - gg.pos) <= th));
+            if (g) { p.onGuideDelete(g.id); return; }
+          }
+        }
         const pth = (e.target as Element).closest?.("path[data-layer]");
         if (pth) {
           const li = Number(pth.getAttribute("data-layer")), pi = Number(pth.getAttribute("data-pi"));
@@ -403,15 +587,47 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
               <rect x={0} y={0} width={tile / 2} height={tile / 2} fill="#cfd3da" />
               <rect x={tile / 2} y={tile / 2} width={tile / 2} height={tile / 2} fill="#cfd3da" />
             </pattern>
+            {gridVisible && (
+              <pattern id="vs-grid" width={gridG} height={gridG} patternUnits="userSpaceOnUse">
+                <path d={`M ${gridG} 0 H 0 V ${gridG}`} fill="none" stroke="rgba(110,135,160,0.4)" strokeWidth={Math.max(0.6, cur.vw * 0.0007)} />
+              </pattern>
+            )}
           </defs>
-          {/* artboard sheet + shadow */}
-          <rect x={iw * 0.012} y={ih * 0.018} width={iw} height={ih} fill="#000" opacity={0.28} />
-          <rect x={0} y={0} width={iw} height={ih}
-            fill={showChecker ? "url(#vs-check)" : "var(--artboard)"} />
+          {/* artboard sheets */}
+          {p.doc && p.doc.artboards.length > 0 ? p.doc.artboards.map((a) => {
+            const isActive = a.id === p.doc!.activeArtboardId;
+            const overlapsImg = a.x < iw && a.x + a.w > 0 && a.y < ih && a.y + a.h > 0;
+            const label = `${a.name} · ${Math.round(a.w)}×${Math.round(a.h)}`;
+            const fs = Math.max(cur.vw * 0.016, 8);
+            return (
+              <Fragment key={a.id}>
+                <rect x={a.x + a.w * 0.012} y={a.y + a.h * 0.02} width={a.w} height={a.h} fill="#000" opacity={0.25} style={{ pointerEvents: "none" }} />
+                <rect x={a.x} y={a.y} width={a.w} height={a.h}
+                  fill={showChecker && overlapsImg ? "url(#vs-check)" : "var(--artboard)"}
+                  stroke={isActive ? "#2f7df6" : "rgba(120,140,160,0.55)"}
+                  strokeWidth={Math.max(1, cur.vw * 0.0012)} vectorEffect="non-scaling-stroke"
+                  style={{ pointerEvents: "none" }} />
+                <g style={{ cursor: "pointer" }} onPointerDown={(e) => { e.stopPropagation(); p.onArtboardSelect?.(a.id); }}>
+                  <rect x={a.x} y={a.y - fs * 2} width={label.length * fs * 0.66 + fs} height={fs * 2} rx={fs * 0.35} fill="var(--panel)" stroke="rgba(120,140,160,0.5)" strokeWidth={1} vectorEffect="non-scaling-stroke" />
+                  <text x={a.x + fs * 0.5} y={a.y - fs * 0.62} fontSize={fs} fill="var(--text)" style={{ userSelect: "none", pointerEvents: "none" }}>{label}</text>
+                </g>
+              </Fragment>
+            );
+          }) : (
+            <>
+              <rect x={iw * 0.012} y={ih * 0.018} width={iw} height={ih} fill="#000" opacity={0.28} />
+              <rect x={0} y={0} width={iw} height={ih}
+                fill={showChecker ? "url(#vs-check)" : "var(--artboard)"} />
+            </>
+          )}
           {/* original raster (before), clipped to the left of the wipe */}
           {p.showOriginal && (
             <image href={p.item.objectUrl} x={0} y={0} width={iw} height={ih}
               preserveAspectRatio="none" clipPath="url(#vs-wipe)" />
+          )}
+          {gridVisible && (
+            <rect x={cur.cx - cur.vw / 2} y={cur.cy - vh / 2} width={cur.vw} height={vh}
+              fill="url(#vs-grid)" style={{ pointerEvents: "none" }} />
           )}
           {/* traced vector */}
           {result && result.layers.map((l, li) =>
@@ -451,6 +667,29 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
               })}
             </g>
           )}
+          {(wsNow?.guides ?? []).map((g) => (
+            g.axis === "x"
+              ? <line key={g.id} data-guide={g.id} x1={g.pos} y1={lineTop} x2={g.pos} y2={lineBot} stroke="#22d3ee" strokeWidth={Math.max(1, cur.vw * 0.0009)} vectorEffect="non-scaling-stroke" style={{ pointerEvents: "none" }} />
+              : <line key={g.id} data-guide={g.id} x1={lineLeft} y1={g.pos} x2={lineRight} y2={g.pos} stroke="#22d3ee" strokeWidth={Math.max(1, cur.vw * 0.0009)} vectorEffect="non-scaling-stroke" style={{ pointerEvents: "none" }} />
+          ))}
+          {guidePreview && (
+            guidePreview.axis === "x"
+              ? <line x1={guidePreview.pos} y1={lineTop} x2={guidePreview.pos} y2={lineBot} stroke="#f43f5e" strokeWidth={Math.max(1, cur.vw * 0.001)} strokeDasharray="10 6" vectorEffect="non-scaling-stroke" style={{ pointerEvents: "none" }} />
+              : <line x1={lineLeft} y1={guidePreview.pos} x2={lineRight} y2={guidePreview.pos} stroke="#f43f5e" strokeWidth={Math.max(1, cur.vw * 0.001)} strokeDasharray="10 6" vectorEffect="non-scaling-stroke" style={{ pointerEvents: "none" }} />
+          )}
+          {smart && (
+            <g stroke="#ec4899" strokeWidth={Math.max(1, cur.vw * 0.0009)} vectorEffect="non-scaling-stroke" style={{ pointerEvents: "none" }}>
+              {smart.x.map((x, i) => <line key={`x${i}`} x1={x} y1={lineTop} x2={x} y2={lineBot} />)}
+              {smart.y.map((y, i) => <line key={`y${i}`} x1={lineLeft} y1={y} x2={lineRight} y2={y} />)}
+              {smart.pt && <circle cx={smart.pt.x} cy={smart.pt.y} r={Math.max(2, cur.vw * 0.007)} fill="none" />}
+            </g>
+          )}
+          {abRect && (
+            <rect x={Math.min(abRect.x0, abRect.x1)} y={Math.min(abRect.y0, abRect.y1)}
+              width={Math.abs(abRect.x1 - abRect.x0)} height={Math.abs(abRect.y1 - abRect.y0)}
+              fill="rgba(47,125,246,0.10)" stroke="#2f7df6" strokeWidth={Math.max(1, cur.vw * 0.0009)}
+              strokeDasharray="8 5" vectorEffect="non-scaling-stroke" style={{ pointerEvents: "none" }} />
+          )}
           {box && (
             <rect x={Math.min(box.x0, box.x1)} y={Math.min(box.y0, box.y1)}
               width={Math.abs(box.x1 - box.x0)} height={Math.abs(box.y1 - box.y0)}
@@ -474,6 +713,26 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
             </g>
           )}
         </svg>
+      )}
+
+      {wsNow?.rulers && p.item && (
+        <>
+          <div className="absolute top-0 h-[18px] vs-panel border-b vs-line z-10 overflow-hidden select-none" style={{ left: CAL, right: 0 }} aria-hidden>
+            {tX.map((v) => (
+              <span key={v} className="absolute top-0 h-full border-l vs-line" style={{ left: (v - (cur.cx - cur.vw / 2)) * (cw / cur.vw) }}>
+                <span className="text-[9px] vs-dim leading-[18px] pl-1 whitespace-nowrap">{unitShort(v)}</span>
+              </span>
+            ))}
+          </div>
+          <div className="absolute left-0 w-[18px] vs-panel border-r vs-line z-10 overflow-hidden select-none" style={{ top: CAL, bottom: 0 }} aria-hidden>
+            {tY.map((v) => (
+              <span key={v} className="absolute left-0 w-full border-t vs-line" style={{ top: (v - (cur.cy - vh / 2)) * (ch / Math.max(1, vh)) }}>
+                <span className="block text-[9px] vs-dim pl-0.5 whitespace-nowrap" style={{ writingMode: "vertical-rl" }}>{unitShort(v)}</span>
+              </span>
+            ))}
+          </div>
+          <div className="absolute top-0 left-0 vs-panel border-b border-r vs-line z-10" style={{ width: CAL, height: CAL }} aria-hidden />
+        </>
       )}
 
       {!p.item && (

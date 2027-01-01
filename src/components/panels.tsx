@@ -1,7 +1,8 @@
 import type { Dict } from "../lib/i18n";
 import type { ColorLayer, TraceSettings } from "../lib/types";
 import { PRESET_LABELS, PRESET_ORDER } from "../lib/presets";
-import { IconEye, IconEyeOff, IconDownload, IconArchive, IconX, IconUpload, IconImage, IconSparkles, IconLock, IconUnlock, IconChevronUp, IconChevronDown, IconSplit } from "./icons";
+import { IconEye, IconEyeOff, IconDownload, IconArchive, IconX, IconUpload, IconImage, IconSparkles, IconLock, IconUnlock, IconChevronUp, IconChevronDown, IconSplit, IconTrash } from "./icons";
+import { ARTBOARD_PRESETS, presetSizePx, formatLen, unitFactor, activeArtboard, type Doc, type Units, type AlignMode } from "../lib/doc";
 
 function Slider({ label, value, min, max, step = 1, onChange, disabled, fmt }: {
   label: string; value: number; min: number; max: number; step?: number;
@@ -213,3 +214,219 @@ export function QueueBar({ t, items, activeId, onSelect, onRemove, onAdd }: {
     </div>
   );
 }
+
+/* ------------------------------------------------ Phase 1 panels ------------------------------------------------ */
+
+const numInputCls = "w-full h-10 rounded-lg border vs-line vs-panel2 px-2 bg-transparent outline-none focus:border-[var(--accent)] text-sm tabular-nums";
+
+export function PropertiesPanel({ t, doc, selectionCount, selectionDims, onSetTitle, onSetUnits, onUpdateArtboard, onToggleWs }: {
+  t: Dict; doc: Doc | null; selectionCount: number; selectionDims?: string;
+  onSetTitle: (v: string) => void;
+  onSetUnits: (u: Units) => void;
+  onUpdateArtboard: (patch: { name?: string; x?: number; y?: number; w?: number; h?: number }) => void;
+  onToggleWs: (k: "rulers" | "gridShow" | "snapGrid" | "snapPoint" | "smartGuides" | "guidesLocked") => void;
+}) {
+  if (!doc) return <div className="p-4 text-sm vs-dim">{t.noResult}</div>;
+  const ab = activeArtboard(doc);
+  const f = unitFactor(doc.units);
+  const toDisp = (px: number) => Math.round((px / f) * 10) / 10;
+  const fromDisp = (v: number) => Math.round(v * f);
+  const ws = doc.workspace;
+  return (
+    <div className="p-4 space-y-4">
+      <div>
+        <div className="text-xs vs-dim mb-1.5">{t.document}</div>
+        <input className={numInputCls} value={doc.title} aria-label={t.title}
+          onChange={(e) => onSetTitle(e.target.value)} />
+        <div className="flex items-center justify-between mt-3">
+          <span className="text-sm">{t.units}</span>
+          <select className="h-10 rounded-lg border vs-line vs-panel2 px-2 bg-transparent text-sm" value={doc.units}
+            aria-label={t.units} onChange={(e) => onSetUnits(e.target.value as Units)}>
+            {(["px", "in", "mm", "cm", "pt"] as Units[]).map((u) => <option key={u} value={u}>{u}</option>)}
+          </select>
+        </div>
+      </div>
+
+      <div>
+        <div className="text-xs vs-dim mb-1.5">{t.artboardsPanel} · {ab.name}</div>
+        <input className={`${numInputCls} mb-2`} value={ab.name} aria-label={t.artboardName}
+          onChange={(e) => onUpdateArtboard({ name: e.target.value })} />
+        <div className="grid grid-cols-2 gap-2">
+          <label className="block">
+            <span className="text-xs vs-dim">X ({doc.units})</span>
+            <input type="number" className={numInputCls} value={toDisp(ab.x)} aria-label="X"
+              onChange={(e) => onUpdateArtboard({ x: fromDisp(Number(e.target.value) || 0) })} />
+          </label>
+          <label className="block">
+            <span className="text-xs vs-dim">Y ({doc.units})</span>
+            <input type="number" className={numInputCls} value={toDisp(ab.y)} aria-label="Y"
+              onChange={(e) => onUpdateArtboard({ y: fromDisp(Number(e.target.value) || 0) })} />
+          </label>
+          <label className="block">
+            <span className="text-xs vs-dim">{t.size} W ({doc.units})</span>
+            <input type="number" className={numInputCls} value={toDisp(ab.w)} aria-label="W"
+              onChange={(e) => onUpdateArtboard({ w: fromDisp(Number(e.target.value) || 0) })} />
+          </label>
+          <label className="block">
+            <span className="text-xs vs-dim">{t.size} H ({doc.units})</span>
+            <input type="number" className={numInputCls} value={toDisp(ab.h)} aria-label="H"
+              onChange={(e) => onUpdateArtboard({ h: fromDisp(Number(e.target.value) || 0) })} />
+          </label>
+        </div>
+      </div>
+
+      <div>
+        <div className="text-xs vs-dim mb-1">{t.selectMenu}</div>
+        <p className="text-sm">{selectionCount} {t.selectedN}{selectionDims ? ` · ${selectionDims}` : ""}</p>
+      </div>
+
+      <div>
+        <div className="text-xs vs-dim mb-1">{t.workspace}</div>
+        <Toggle label={t.rulers} on={ws.rulers} onChange={() => onToggleWs("rulers")} />
+        <Toggle label={t.showGrid} on={ws.gridShow} onChange={() => onToggleWs("gridShow")} />
+        <Toggle label={t.snapToGrid} on={ws.snapGrid} onChange={() => onToggleWs("snapGrid")} />
+        <Toggle label={t.snapToPoint} on={ws.snapPoint} onChange={() => onToggleWs("snapPoint")} />
+        <Toggle label={t.smartGuides} on={ws.smartGuides} onChange={() => onToggleWs("smartGuides")} />
+        <Toggle label={t.lockGuides} on={ws.guidesLocked} onChange={() => onToggleWs("guidesLocked")} />
+      </div>
+    </div>
+  );
+}
+
+function AlignGlyph({ kind }: { kind: AlignMode | "distH" | "distV" }) {
+  const r = (x: number, y: number, w: number, h: number, key: string) => (
+    <rect key={key} x={x} y={y} width={w} height={h} rx="1" fill="currentColor" opacity={key === "b" ? 0.45 : 0.9} />
+  );
+  const shapes: Record<string, React.ReactNode> = {
+    left: <>{r(3, 4, 6, 16, "a")}{r(3, 7, 12, 10, "b")}{r(3, 10, 18, 5, "c")}</>,
+    centerH: <>{r(3, 4, 6, 16, "a")}{r(6, 7, 12, 10, "b")}{r(3, 10, 18, 5, "c")}</>,
+    right: <>{r(15, 4, 6, 16, "a")}{r(9, 7, 12, 10, "b")}{r(3, 10, 18, 5, "c")}</>,
+    top: <>{r(4, 3, 16, 6, "a")}{r(7, 3, 10, 12, "b")}{r(10, 3, 5, 18, "c")}</>,
+    centerV: <>{r(4, 3, 16, 6, "a")}{r(7, 6, 10, 12, "b")}{r(10, 3, 5, 18, "c")}</>,
+    bottom: <>{r(4, 15, 16, 6, "a")}{r(7, 9, 10, 12, "b")}{r(10, 3, 5, 18, "c")}</>,
+    distH: <>{r(2, 6, 5, 12, "a")}{r(9.5, 6, 5, 12, "b")}{r(17, 6, 5, 12, "c")}</>,
+    distV: <>{r(6, 2, 12, 5, "a")}{r(6, 9.5, 12, 5, "b")}{r(6, 17, 12, 5, "c")}</>,
+  };
+  return (
+    <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden>
+      {shapes[kind]}
+    </svg>
+  );
+}
+
+export function AlignPanel({ t, hasSelection, onAlign, onDistribute }: {
+  t: Dict; hasSelection: boolean;
+  onAlign: (m: AlignMode) => void;
+  onDistribute: (a: "x" | "y") => void;
+}) {
+  const btn = "vs-touch min-h-11 rounded-lg border vs-line vs-panel2 grid place-items-center gap-0.5 py-1.5 disabled:opacity-40 disabled:pointer-events-none text-[11px]";
+  const cell = (kind: AlignMode | "distH" | "distV", label: string, fn: () => void) => (
+    <button key={kind} className={btn} disabled={!hasSelection} onClick={fn} title={label} aria-label={label}>
+      <AlignGlyph kind={kind} />
+    </button>
+  );
+  return (
+    <div className="p-4 space-y-3">
+      <div className="grid grid-cols-3 gap-2">
+        {cell("left", t.alignLeft, () => onAlign("left"))}
+        {cell("centerH", t.alignCenterH, () => onAlign("centerH"))}
+        {cell("right", t.alignRight, () => onAlign("right"))}
+        {cell("top", t.alignTop, () => onAlign("top"))}
+        {cell("centerV", t.alignCenterV, () => onAlign("centerV"))}
+        {cell("bottom", t.alignBottom, () => onAlign("bottom"))}
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        {cell("distH", t.distributeH, () => onDistribute("x"))}
+        {cell("distV", t.distributeV, () => onDistribute("y"))}
+      </div>
+      <p className="text-xs vs-dim">{t.layersHint}</p>
+    </div>
+  );
+}
+
+export function ArtboardsPanel({ t, doc, onSetActive, onAddBlank, onAddPreset, onDuplicate, onDelete, onRename }: {
+  t: Dict; doc: Doc | null;
+  onSetActive: (id: string) => void;
+  onAddBlank: () => void;
+  onAddPreset: (presetId: string) => void;
+  onDuplicate: (id: string) => void;
+  onDelete: (id: string) => void;
+  onRename: (id: string, name: string) => void;
+}) {
+  if (!doc) return <div className="p-4 text-sm vs-dim">{t.noResult}</div>;
+  const presetLabel = (id: string) =>
+    id === "a4" ? t.presetA4 : id === "letter" ? t.presetLetter : id === "hd" ? t.presetHd :
+    id === "square" ? t.presetSquare : id === "story" ? t.presetStory : t.presetWeb;
+  const iconBtn = "vs-touch w-9 h-9 grid place-items-center rounded-md hover:bg-[var(--panel)] flex-none disabled:opacity-30 disabled:pointer-events-none text-sm font-medium";
+  return (
+    <div className="p-3 space-y-3">
+      <ul className="space-y-1">
+        {doc.artboards.map((a) => (
+          <li key={a.id} className={`flex items-center gap-1.5 rounded-lg px-1.5 py-1 min-h-[44px] ${a.id === doc.activeArtboardId ? "vs-accent-soft border border-[var(--accent)]" : "hover:bg-[var(--panel-2)] border border-transparent"}`}>
+            <button className="flex-1 min-w-0 text-start" onClick={() => onSetActive(a.id)} aria-pressed={a.id === doc.activeArtboardId}>
+              <span className="block truncate text-sm font-medium">{a.name}</span>
+              <span className="block text-[11px] vs-dim tabular-nums">
+                {formatLen(a.w, doc.units)} × {formatLen(a.h, doc.units)} · {formatLen(a.x, doc.units)}, {formatLen(a.y, doc.units)}
+              </span>
+            </button>
+            <button className={iconBtn} onClick={() => onDuplicate(a.id)} aria-label={t.duplicateArtboard} title={t.duplicateArtboard}>⧉</button>
+            <button className={iconBtn} disabled={doc.artboards.length <= 1} onClick={() => onDelete(a.id)}
+              aria-label={t.deleteArtboard} title={t.deleteArtboard} style={{ color: "var(--danger)" }}>
+              <IconTrash size={16} />
+            </button>
+          </li>
+        ))}
+      </ul>
+      <div className="flex gap-2">
+        <select id="vs-ab-preset" className="h-11 flex-1 min-w-0 rounded-lg border vs-line vs-panel2 px-2 bg-transparent text-sm" aria-label={t.preset}>
+          {ARTBOARD_PRESETS.map((p) => <option key={p.id} value={p.id}>{presetLabel(p.id)}</option>)}
+        </select>
+        <button className="vs-touch h-11 px-3 rounded-lg vs-accent text-sm font-medium flex-none"
+          onClick={() => { const el = document.getElementById("vs-ab-preset") as HTMLSelectElement | null; if (el) onAddPreset(el.value); }}>
+          {t.addArtboard}
+        </button>
+      </div>
+      <button className="vs-touch w-full min-h-11 rounded-lg border vs-line vs-panel2 text-sm font-medium"
+        onClick={onAddBlank}>
+        + {t.addArtboard} (800 × 600)
+      </button>
+    </div>
+  );
+}
+
+export function HistoryPanel({ t, entries, onJump, onUndo, onRedo, canUndo, canRedo }: {
+  t: Dict; entries: { label: string; time: number }[];
+  onJump: (idx: number) => void;
+  onUndo: () => void; onRedo: () => void;
+  canUndo: boolean; canRedo: boolean;
+}) {
+  return (
+    <div className="p-3">
+      <div className="flex gap-2 mb-2">
+        <button className="vs-touch flex-1 min-h-10 rounded-lg border vs-line vs-panel2 text-sm disabled:opacity-40 disabled:pointer-events-none"
+          disabled={!canUndo} onClick={onUndo}>{t.undo}</button>
+        <button className="vs-touch flex-1 min-h-10 rounded-lg border vs-line vs-panel2 text-sm disabled:opacity-40 disabled:pointer-events-none"
+          disabled={!canRedo} onClick={onRedo}>{t.redo}</button>
+      </div>
+      {entries.length === 0 ? (
+        <p className="text-sm vs-dim px-1 py-2">{t.historyEmpty2}</p>
+      ) : (
+        <ul className="space-y-0.5">
+          {entries.map((e, i) => (
+            <li key={`${e.time}-${i}`}>
+              <button className="vs-touch w-full min-h-10 flex items-center gap-2 rounded-lg px-2.5 text-start text-sm hover:bg-[var(--panel-2)]"
+                onClick={() => onJump(i)} title={e.label}>
+                <span className="flex-1 truncate">{e.label}</span>
+                <span className="text-[11px] vs-dim tabular-nums flex-none">{new Date(e.time).toLocaleTimeString([], { hour12: false })}</span>
+              </button>
+            </li>
+          ))}
+          <li className="flex items-center gap-2 rounded-lg px-2.5 min-h-10 text-sm vs-accent-soft border border-[var(--accent)]" aria-current="true">
+            <span className="flex-1 truncate font-medium">{t.currentState}</span>
+          </li>
+        </ul>
+      )}
+    </div>
+  );
+}
+

@@ -1,15 +1,25 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import JSZip from "jszip";
-import { TopBar, Toolbar, StatusBar, type Tool } from "../src/components/chrome";
+import { TopBar, Toolbar, StatusBar, Modal, type Tool, type PanelTab } from "../src/components/chrome";
 import Artboard, { type ArtboardHandle } from "../src/components/Artboard";
-import { TracePanel, LayersPanel, ExportPanel, QueueBar } from "../src/components/panels";
-import { IconPanels } from "../src/components/icons";
+import { TracePanel, LayersPanel, ExportPanel, QueueBar, PropertiesPanel, AlignPanel, ArtboardsPanel, HistoryPanel } from "../src/components/panels";
+import { IconPanels, IconX, IconUpload } from "../src/components/icons";
 import { dictionaries, isRtl, type Lang } from "../src/lib/i18n";
 import { PRESET_DEFAULTS, artboardLongSide } from "../src/lib/presets";
 import { buildSvg, parseSvgToLayers, layerPathCount, countAnchors, splitSubpaths, translatePathD, slicePathByLine, pathContainsPoint, pathBBox, isBackgroundLayer, backgroundPathKeys, normalizeColor } from "../src/lib/svg";
 import type { SelfieSegmentation as SelfieSegmentationCtor } from "@mediapipe/selfie_segmentation";
+import {
+  docFromResult, blankDoc, docToView, cloneDoc, serializeDoc, parseDoc, docPathCount,
+  deletePaths, movePaths, duplicatePaths, replacePaths, recolorPaths, setPathGroup,
+  setPathsLocked, setPathsVisible, updateLayer, moveLayer, arrangePaths, alignPaths,
+  distributePaths, pathsBBox, activeArtboard, addArtboard, duplicateArtboard,
+  deleteArtboard, updateArtboard, addGuide, moveGuide, deleteGuide, findPath, presetSizePx,
+  formatLen, ARTBOARD_PRESETS,
+  type Doc, type DocArtboard, type AlignMode, type ArrangeMode,
+} from "../src/lib/doc";
+import { loadAutosave, saveDocRecord, deleteDocRecord, saveMetaValue } from "../src/lib/idb";
 import { buildEps } from "../src/lib/eps";
 import type { ColorLayer, PathMeta, QueueItem, TraceSettings, WorkerOut } from "../src/lib/types";
 
@@ -19,6 +29,7 @@ let uidCounter = 0;
 const uid = () => `${Date.now().toString(36)}-${(uidCounter++).toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 
 const keyOf = (li: number, pi: number) => `${li}.${pi}`;
+const EMPTY_SET: Set<string> = new Set();
 const parseKey = (k: string) => { const [li, pi] = k.split(".").map(Number); return { li, pi }; };
 function alignedMetaOf(item: QueueItem): PathMeta[][] {
   if (!item.result) return [];
@@ -59,7 +70,9 @@ export default function StudioPage() {
   const [outline, setOutline] = useState(false);
   const [spaceHeld, setSpaceHeld] = useState(false);
   const [zoomPct, setZoomPct] = useState(100);
-  const [panelTab, setPanelTab] = useState<"trace" | "layers" | "export">("trace");
+  const [panelTab, setPanelTab] = useState<"trace" | "layers" | "export" | "properties" | "align" | "artboards" | "history">("trace");
+  const [dockHidden, setDockHidden] = useState(false);
+  const [helpDialog, setHelpDialog] = useState<"shortcuts" | "about" | null>(null);
   const [mobilePanels, setMobilePanels] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -67,7 +80,9 @@ export default function StudioPage() {
   const [projectName, setProjectName] = useState("");
   const [exportTransparent, setExportTransparent] = useState(true);
   const [aiBusy, setAiBusy] = useState(false);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const tRef = useRef(t);
+  tRef.current = t;
   const [activeGroup, setActiveGroup] = useState<string | null>(null);
   const groupSeqRef = useRef(0);
   const activeIdRef = useRef<string | undefined>(undefined);
@@ -87,6 +102,12 @@ export default function StudioPage() {
   const active: QueueItem | undefined = items.find((i) => i.id === activeId) ?? items[items.length - 1];
   const tracing = active?.status === "tracing" || busy;
   const canExport = !!active?.result;
+  const activeView = useMemo(() => (active?.doc ? docToView(active.doc) : null), [active?.doc]);
+  const selectedKeys = useMemo(() => {
+    const out = new Set<string>();
+    if (activeView) selectedIds.forEach((id) => { const k = activeView.keyOfId.get(id); if (k) out.add(k); });
+    return out;
+  }, [activeView, selectedIds]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -94,64 +115,92 @@ export default function StudioPage() {
     toastTimer.current = setTimeout(() => setToast(""), 4200);
   }, []);
 
-  /* ---------- Undo / Redo (snapshots of settings + layers) ---------- */
-  interface DocSnap { itemId: string | null; settings: TraceSettings; layers?: ColorLayer[]; pathMeta?: PathMeta[][]; groupNames?: Record<string, string> }
-  const pastRef = useRef<DocSnap[]>([]);
-  const futureRef = useRef<DocSnap[]>([]);
+  /* ---------- Undo / Redo / History (Doc snapshots, cap 500) ---------- */
+  interface HistEntry { itemId: string | null; settings: TraceSettings; doc: Doc | null; label: string; time: number }
+  const pastRef = useRef<HistEntry[]>([]);
+  const futureRef = useRef<HistEntry[]>([]);
   const applyingRef = useRef(false);
   const lastPushRef = useRef(0);
-  const [, setHistTick] = useState(0);
+  const [histTick, setHistTick] = useState(0);
+  const lastTransformRef = useRef<{ dx: number; dy: number } | null>(null);
+  const clipboardRef = useRef<{ d: string; color: string; group: string | null; groupName?: string }[]>([]);
+  const lastImagePasteRef = useRef(0);
 
-  function docSnapshot(): DocSnap {
+  /** Derived view (layers/pathMeta/ids) attached to a QueueItem from its Doc. */
+  function withDoc(item: QueueItem, doc: Doc): QueueItem {
+    const view = docToView(doc);
     return {
-      itemId: active?.id ?? null,
-      settings: { ...settingsRef.current },
-      layers: active?.result ? active.result.layers.map((l) => ({ ...l, paths: [...l.paths] })) : undefined,
-      pathMeta: active?.pathMeta ? active.pathMeta.map((row) => row.map((m) => ({ ...m }))) : undefined,
-      groupNames: active?.groupNames ? { ...active.groupNames } : undefined,
+      ...item, doc, pathMeta: view.pathMeta, groupNames: view.groupNames,
+      result: {
+        width: doc.width, height: doc.height, ms: item.result?.ms ?? 0,
+        layers: view.layers, pathCount: docPathCount(doc), anchorCount: countAnchors(view.layers),
+      },
     };
   }
-  function beginChange(force = false) {
+
+  function curEntry(label: string): HistEntry {
+    return {
+      itemId: active?.id ?? null, settings: { ...settingsRef.current },
+      doc: active?.doc ? cloneDoc(active.doc) : null, label, time: Date.now(),
+    };
+  }
+
+  /** Push current state before a mutation (label = the action about to happen). */
+  function pushHistory(label: string, force = true) {
     if (applyingRef.current) return;
     const now = Date.now();
     if (!force && now - lastPushRef.current < 700) return;
     lastPushRef.current = now;
-    pastRef.current.push(docSnapshot());
-    if (pastRef.current.length > 60) pastRef.current.shift();
+    pastRef.current.push(curEntry(label));
+    if (pastRef.current.length > 500) pastRef.current.splice(0, pastRef.current.length - 500);
     futureRef.current = [];
     setHistTick((x) => x + 1);
   }
-  function applySnap(snap: DocSnap) {
+  const beginChange = (label: string = "Edit", force = true) => pushHistory(label, force);
+
+  function applyEntry(e: HistEntry) {
     applyingRef.current = true;
-    if (snap.itemId && snap.layers) {
-      tracedSettingsRef.current.set(snap.itemId, JSON.stringify(snap.settings));
-      const layers = snap.layers.map((l) => ({ ...l, paths: [...l.paths] }));
-      setItems((prev) => prev.map((i) => (i.id === snap.itemId && i.result
-        ? { ...i, result: { ...i.result, layers, pathCount: layerPathCount(layers), anchorCount: countAnchors(layers) }, pathMeta: snap.pathMeta?.map((row) => row.map((m) => ({ ...m }))), groupNames: snap.groupNames ? { ...snap.groupNames } : i.groupNames }
-        : i)));
-      setSelected(new Set());
+    if (e.itemId && e.doc) {
+      const doc = cloneDoc(e.doc);
+      setItems((prev) => prev.map((i) => (i.id === e.itemId ? withDoc(i, doc) : i)));
+      setSelectedIds(new Set());
       setActiveGroup(null);
-      setActiveId(snap.itemId);
+      setActiveId(e.itemId);
     }
-    setSettings(snap.settings);
+    setSettings(e.settings);
+    settingsRef.current = e.settings;
     requestAnimationFrame(() => { applyingRef.current = false; });
   }
   function undo() {
     const prev = pastRef.current.pop();
     if (!prev) return;
-    futureRef.current.push(docSnapshot());
-    applySnap(prev);
+    futureRef.current.push(curEntry(prev.label));
+    applyEntry(prev);
     setHistTick((x) => x + 1);
   }
   function redo() {
     const next = futureRef.current.pop();
     if (!next) return;
-    pastRef.current.push(docSnapshot());
-    applySnap(next);
+    pastRef.current.push(curEntry(next.label));
+    applyEntry(next);
+    setHistTick((x) => x + 1);
+  }
+  /** Jump to a History row: pastRef[idx] is the state before its label happened. */
+  function jumpHistory(idx: number) {
+    const target = pastRef.current[idx];
+    if (!target) return;
+    const above = pastRef.current.splice(idx);
+    futureRef.current = [curEntry(target.label), ...above.slice(1).reverse()];
+    applyEntry(target);
     setHistTick((x) => x + 1);
   }
   const canUndo = pastRef.current.length > 0;
   const canRedo = futureRef.current.length > 0;
+  const historyEntries = useMemo(
+    () => pastRef.current.map((e) => ({ label: e.label, time: e.time })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [histTick]
+  );
 
   /* ---------- theme / language / auth session ---------- */
   useEffect(() => {
@@ -170,6 +219,72 @@ export default function StudioPage() {
     if (savedLang === "en" || savedLang === "fa") setLang(savedLang);
   }, []);
 
+  /* ---------- Phase 1: autosave (IndexedDB) + crash recovery ---------- */
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const { docs, meta } = await loadAutosave();
+        if (cancelled) return;
+        const sv = meta.get("settings") as TraceSettings | undefined;
+        if (sv && typeof sv === "object" && "preset" in sv) { setSettings(sv); settingsRef.current = sv; }
+        if (!docs.length) return;
+        const restored: QueueItem[] = [];
+        for (const { record, file } of docs) {
+          const doc = parseDoc(record.docJson);
+          if (!doc) continue;
+          restored.push({
+            id: doc.id,
+            file: file ?? new File([], record.fileName || "image.png", { type: "image/png" }),
+            objectUrl: file ? URL.createObjectURL(file) : "",
+            name: record.fileName || doc.title, width: doc.width, height: doc.height,
+            status: "done", projectName: doc.title, doc,
+            result: { width: doc.width, height: doc.height, ms: 0, layers: [], pathCount: 0, anchorCount: 0 },
+            pathMeta: [], groupNames: {},
+          });
+          const it = restored[restored.length - 1];
+          restored[restored.length - 1] = withDoc(it, doc);
+        }
+        if (restored.length) {
+          setItems((prev) => {
+            const ids = new Set(prev.map((i) => i.id));
+            return [...restored.filter((r) => !ids.has(r.id)), ...prev];
+          });
+          setActiveId((cur) => cur ?? restored[restored.length - 1]?.id);
+          showToast(`${tRef.current.recovered} ${restored.length} ${tRef.current.documentsWord}`);
+        }
+      } catch { /* start clean */ }
+    })();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      for (const i of itemsRef.current) {
+        if (i.doc) void saveDocRecord(i.id, serializeDoc(i.doc), i.file ?? null, i.name);
+      }
+      void saveMetaValue("settings", settingsRef.current);
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [items]);
+
+  const newBlankDoc = useCallback(() => {
+    const id = uid();
+    const doc = blankDoc(id, tRef.current.untitled);
+    const item: QueueItem = {
+      id, file: new File([], "untitled.png", { type: "image/png" }), objectUrl: "",
+      name: tRef.current.untitled, width: doc.width, height: doc.height,
+      status: "done", projectName: doc.title, doc,
+      result: { width: doc.width, height: doc.height, ms: 0, layers: [], pathCount: 0, anchorCount: 0 },
+      pathMeta: [], groupNames: {},
+    };
+    setItems((prev) => [...prev, withDoc(item, doc)]);
+    setActiveId(id);
+    setSelectedIds(new Set());
+    setActiveGroup(null);
+  }, []);
+
   /* ---------- worker ---------- */
   const getWorker = useCallback(() => {
     if (!workerRef.current) {
@@ -185,6 +300,11 @@ export default function StudioPage() {
   }, [showToast]);
 
   const traceItem = useCallback(async (item: QueueItem, s: TraceSettings): Promise<QueueItem> => {
+    let srcItem = item;
+    if (!srcItem.rgba && srcItem.file) {
+      try { srcItem = { ...srcItem, rgba: await decodeToRgba(srcItem.file) }; } catch { return item; }
+    }
+    item = srcItem;
     if (!item.rgba) return item;
     setItems((prev) => prev.map((i) => (i.id === item.id ? { ...i, status: "tracing" as const, error: undefined } : i)));
     const worker = getWorker();
@@ -197,10 +317,15 @@ export default function StudioPage() {
     );
     const out = await done;
     tracedSettingsRef.current.set(item.id, JSON.stringify(s));
-    const updated: QueueItem = out.type === "done"
-      ? { ...item, status: "done", result: out.result, pathMeta: out.result.layers.map((l) => l.paths.map(() => ({ group: null }))), groupNames: {} }
-      : { ...item, status: "error", error: out.message };
-    if (out.type === "done" && item.id === activeIdRef.current) { setSelected(new Set()); setActiveGroup(null); }
+    let updated: QueueItem;
+    if (out.type === "done") {
+      const doc = docFromResult(item.id, item.projectName || item.name, out.result, item.doc ?? null);
+      updated = { ...withDoc(item, doc), status: "done", error: undefined };
+      updated.result = { ...out.result, layers: updated.result!.layers, pathCount: updated.result!.pathCount, anchorCount: updated.result!.anchorCount };
+    } else {
+      updated = { ...item, status: "error", error: out.message };
+    }
+    if (out.type === "done" && item.id === activeIdRef.current) { setSelectedIds(new Set()); setActiveGroup(null); }
     setItems((prev) => prev.map((i) => (i.id === item.id ? updated : i)));
     if (out.type === "error") showToast(out.message);
     return updated;
@@ -236,9 +361,10 @@ export default function StudioPage() {
     for (const item of created) await traceItem(item, settingsRef.current);
   }, [showToast, traceItem]);
 
-  useEffect(() => { setSelected(new Set()); setActiveGroup(null); }, [activeId]);
+  useEffect(() => { setSelectedIds(new Set()); setActiveGroup(null); }, [activeId]);
 
   const removeItem = (id: string) => {
+    void deleteDocRecord(id);
     setItems((prev) => {
       const it = prev.find((i) => i.id === id);
       if (it) URL.revokeObjectURL(it.objectUrl);
@@ -250,7 +376,7 @@ export default function StudioPage() {
 
   /* ---------- settings: preset swap + debounced re-trace ---------- */
   const patchSettings = (p: Partial<TraceSettings>) => {
-    beginChange();
+    beginChange("Trace settings", false);
     setSettings((prev) => {
       const next = { ...prev, ...p };
       if (p.preset && p.preset !== prev.preset) {
@@ -271,9 +397,14 @@ export default function StudioPage() {
   }, [settings, active?.id]);
 
   /* ---------- export helpers ---------- */
-  const buildFor = (item: QueueItem) => {
+  const buildFor = (item: QueueItem, abOverride?: DocArtboard) => {
     if (!item.result) return null;
-    const longSide = artboardLongSide(settingsRef.current, item.result.width, item.result.height);
+    const doc = item.doc;
+    const ab = abOverride ?? (doc ? activeArtboard(doc) : null);
+    const useAb = !!(ab && doc && doc.artboards.length > 1);
+    const W = useAb ? Math.max(1, Math.round(ab!.w)) : item.result.width;
+    const H = useAb ? Math.max(1, Math.round(ab!.h)) : item.result.height;
+    const longSide = artboardLongSide(settingsRef.current, W, H);
     let layers = item.result.layers;
     let pmeta = alignedMetaOf(item);
     if (exportTransparent) {
@@ -290,9 +421,12 @@ export default function StudioPage() {
       layers = pairs.map((pr) => pr.layer);
       pmeta = pairs.map((pr) => pr.meta);
     }
+    if (useAb && (ab!.x || ab!.y)) {
+      layers = layers.map((l) => ({ ...l, paths: l.paths.map((d) => translatePathD(d, -ab!.x, -ab!.y)) }));
+    }
     return {
-      svg: buildSvg(layers, item.result.width, item.result.height, longSide, { pathMeta: pmeta, groupNames: item.groupNames ?? {} }),
-      eps: buildEps(layers, item.result.width, item.result.height, longSide, item.projectName),
+      svg: buildSvg(layers, W, H, longSide, { pathMeta: pmeta, groupNames: item.groupNames ?? {} }),
+      eps: buildEps(layers, W, H, longSide, item.projectName),
       base: sanitizeName(item.projectName || item.name),
     };
   };
@@ -309,15 +443,18 @@ export default function StudioPage() {
   /** Each part (selected path, or every path) as its own SVG+EPS in a ZIP. */
   const exportPartsZip = async () => {
     const item = active;
-    if (!item?.result) return;
+    if (!item?.result || !item.doc) return;
     const res = item.result;
+    const doc = item.doc;
     const longSide = artboardLongSide(settingsRef.current, res.width, res.height);
+    const bgKeys = exportTransparent ? backgroundPathKeys(res.layers, res.width, res.height) : new Set<string>();
     const parts: { color: string; d: string }[] = [];
-    res.layers.forEach((l, oi) => {
-      if (!l.visible || l.paths.length === 0) return;
-      if (exportTransparent && isBackgroundLayer(l, res.width, res.height)) return;
-      l.paths.forEach((d, pi) => {
-        if (selected.size === 0 || selected.has(keyOf(oi, pi))) parts.push({ color: l.color, d });
+    doc.layers.forEach((l, li) => {
+      if (!l.visible) return;
+      l.paths.forEach((p, pi) => {
+        if (p.visible === false) return;
+        if (bgKeys.has(keyOf(li, pi))) return;
+        if (selectedIds.size === 0 || selectedIds.has(p.id)) parts.push({ color: l.color, d: p.d });
       });
     });
     if (!parts.length) { showToast(t.noResult); return; }
@@ -393,7 +530,7 @@ export default function StudioPage() {
       const itemFiles = [...(e.clipboardData?.items ?? [])].filter((i) => i.type.startsWith("image/"))
         .map((i) => i.getAsFile()).filter((f): f is File => !!f);
       const all = files.length ? files : itemFiles;
-      if (all.length) { e.preventDefault(); addFiles(all); }
+      if (all.length) { e.preventDefault(); lastImagePasteRef.current = Date.now(); addFiles(all); }
     };
     window.addEventListener("dragenter", onDragEnter);
     window.addEventListener("dragover", onDragOver);
@@ -417,15 +554,37 @@ export default function StudioPage() {
       return !!el && ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName);
     };
     const down = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o") { e.preventDefault(); fileInputRef.current?.click(); return; }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "e") { e.preventDefault(); keyHandlersRef.current.exportSvg(); return; }
-      if ((e.ctrlKey || e.metaKey) && (e.key === "+" || e.key === "=")) { e.preventDefault(); artboardRef.current?.zoomBy(1.4); return; }
-      if ((e.ctrlKey || e.metaKey) && e.key === "-") { e.preventDefault(); artboardRef.current?.zoomBy(1 / 1.4); return; }
-      if ((e.ctrlKey || e.metaKey) && e.key === "0") { e.preventDefault(); artboardRef.current?.fit(); return; }
+      const mod = e.ctrlKey || e.metaKey;
+      const k = e.key.toLowerCase();
+      if (mod && k === "o") { e.preventDefault(); fileInputRef.current?.click(); return; }
+      if (mod && k === "e") { e.preventDefault(); keyHandlersRef.current.exportSvg(); return; }
+      if (mod && k === "s") { e.preventDefault(); void keyHandlersRef.current.saveDocNow(); return; }
+      if (mod && k === "p") { e.preventDefault(); keyHandlersRef.current.printDoc(); return; }
+      if (mod && (e.key === "+" || e.key === "=")) { e.preventDefault(); artboardRef.current?.zoomBy(1.4); return; }
+      if (mod && e.key === "-") { e.preventDefault(); artboardRef.current?.zoomBy(1 / 1.4); return; }
+      if (mod && e.key === "0") { e.preventDefault(); artboardRef.current?.fit(); return; }
+      if (mod && k === "r") { e.preventDefault(); keyHandlersRef.current.toggleWsFlag("rulers"); return; }
+      if (mod && k === "y") { e.preventDefault(); keyHandlersRef.current.toggleOutline(); return; }
+      if (mod && k === "u") { e.preventDefault(); keyHandlersRef.current.toggleWsFlag("smartGuides"); return; }
       if (typing()) return;
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "g") { e.preventDefault(); if (e.shiftKey) keyHandlersRef.current.ungroupSelected(); else keyHandlersRef.current.groupSelected(); return; }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) { e.preventDefault(); keyHandlersRef.current.undo(); return; }
-      if ((e.ctrlKey || e.metaKey) && ((e.key.toLowerCase() === "z" && e.shiftKey) || e.key.toLowerCase() === "y")) { e.preventDefault(); keyHandlersRef.current.redo(); return; }
+      if (mod && k === "g") { e.preventDefault(); if (e.shiftKey) keyHandlersRef.current.ungroupSelected(); else keyHandlersRef.current.groupSelected(); return; }
+      if (mod && k === "z" && !e.shiftKey) { e.preventDefault(); keyHandlersRef.current.undo(); return; }
+      if (mod && ((k === "z" && e.shiftKey) || (k === "y" && e.altKey))) { e.preventDefault(); keyHandlersRef.current.redo(); return; }
+      if (mod && k === "a") { e.preventDefault(); if (e.shiftKey) keyHandlersRef.current.deselectPaths(); else keyHandlersRef.current.selectAllPaths(); return; }
+      if (mod && k === "x") { e.preventDefault(); keyHandlersRef.current.cutSelection(); return; }
+      if (mod && k === "c") { e.preventDefault(); keyHandlersRef.current.copySelection(); return; }
+      if (mod && k === "v") {
+        e.preventDefault();
+        if (Date.now() - lastImagePasteRef.current > 500) keyHandlersRef.current.pastePaths(e.shiftKey);
+        return;
+      }
+      if (mod && k === "d") { e.preventDefault(); keyHandlersRef.current.transformAgain(); return; }
+      if (mod && e.key === "2") { e.preventDefault(); keyHandlersRef.current.lockSelection(); return; }
+      if (mod && e.key === "3") { e.preventDefault(); keyHandlersRef.current.hideSelection(); return; }
+      if (mod && e.altKey && e.key === "]") { e.preventDefault(); keyHandlersRef.current.arrangeFront(); return; }
+      if (mod && e.altKey && e.key === "[") { e.preventDefault(); keyHandlersRef.current.arrangeBack(); return; }
+      if (mod && e.key === "]") { e.preventDefault(); keyHandlersRef.current.arrangeForward(); return; }
+      if (mod && e.key === "[") { e.preventDefault(); keyHandlersRef.current.arrangeBackward(); return; }
       if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); keyHandlersRef.current.deleteSelected(); return; }
       if (e.key === "Escape") { keyHandlersRef.current.escapeSel(); return; }
       if (e.code === "Space" && !e.repeat) { e.preventDefault(); setSpaceHeld(true); }
@@ -437,6 +596,7 @@ export default function StudioPage() {
       else if (e.key.toLowerCase() === "e") setTool("eraser");
       else if (e.key.toLowerCase() === "k") setTool("knife");
       else if (e.key.toLowerCase() === "l") setTool("lasso");
+      else if (e.shiftKey && e.key.toLowerCase() === "o") setTool("artboard");
     };
     const up = (e: KeyboardEvent) => {
       if (e.code === "Space") setSpaceHeld(false);
@@ -459,266 +619,453 @@ export default function StudioPage() {
   };
 
   const toggleLayer = (idx: number) => {
-    if (!active?.result) return;
-    beginChange(true);
-    const layers = active.result.layers.map((l, i) => (i === idx ? { ...l, visible: !l.visible } : l));
-    setItems((prev) => prev.map((i) => (i.id === active.id ? { ...i, result: { ...i.result!, layers } } : i)));
+    const doc = active?.doc;
+    const layer = doc?.layers[idx];
+    if (!doc || !layer) return;
+    pushHistory(t.layersHint ? "Toggle layer" : "Toggle layer");
+    setItems((prev) => prev.map((i) => (i.id === active!.id ? withDoc(i, updateLayer(doc, layer.id, { visible: !layer.visible })) : i)));
   };
 
-  /* ---------- Step 3: part editing (select/move/recolor/group/knife) ---------- */
-  const commitLayers = (layers: ColorLayer[], pathMeta: PathMeta[][], groupNames: Record<string, string>, selection?: Set<string>) => {
+  /* ---------- Part editing on the Doc model (Phase 1) ---------- */
+  const viewOfItem = (item: QueueItem) => (item.doc ? docToView(item.doc) : null);
+  const idAt = (item: QueueItem, li: number, pi: number): string | null =>
+    viewOfItem(item)?.ids[li]?.[pi] ?? null;
+
+  const commitDoc = (newDoc: Doc, label: string, sel?: Set<string>) => {
     const item = active;
-    if (!item?.result) return;
-    beginChange(true);
-    setItems((prev) => prev.map((i) => (i.id === item.id && i.result
-      ? { ...i, pathMeta, groupNames, result: { ...i.result, layers, pathCount: layerPathCount(layers), anchorCount: countAnchors(layers) } }
-      : i)));
-    if (selection) setSelected(selection);
-    else setSelected((prev) => new Set([...prev].filter((k) => { const { li, pi } = parseKey(k); return !!layers[li] && pi >= 0 && pi < layers[li].paths.length; })));
-  };
-
-  const removePathKeys = (item: QueueItem, keys: Set<string>) => {
-    const meta0 = alignedMetaOf(item);
-    const layers: ColorLayer[] = [];
-    const meta: PathMeta[][] = [];
-    item.result!.layers.forEach((l, li) => {
-      const keepIdx = l.paths.map((_, pi) => pi).filter((pi) => !keys.has(keyOf(li, pi)));
-      if (!keepIdx.length) return;
-      layers.push({ ...l, paths: keepIdx.map((pi) => l.paths[pi]) });
-      meta.push(keepIdx.map((pi) => ({ ...meta0[li][pi] })));
+    if (!item?.doc) return;
+    pushHistory(label);
+    setItems((prev) => prev.map((i) => (i.id === item.id ? withDoc(i, newDoc) : i)));
+    setSelectedIds((prev) => {
+      const exist = new Set(newDoc.layers.flatMap((l) => l.paths.map((p) => p.id)));
+      return new Set([...(sel ?? prev)].filter((id) => exist.has(id)));
     });
-    return { layers, meta };
   };
 
-  /** Magic eraser: removes the clicked path AND anything underneath it at
-   *  that point (lower paths + background) so it leaves transparency. */
-  const erasePath = (li: number, pi: number, x: number, y: number) => {
-    const item = active;
-    if (!item?.result || item.result.layers[li]?.locked) return;
-    const res = item.result;
-    const kill = new Set<string>([keyOf(li, pi)]);
-    const bgFlags = res.layers.map((l) => isBackgroundLayer(l, res.width, res.height));
-    res.layers.forEach((l, lj) => {
-      if (l.locked) return;
-      l.paths.forEach((d, pj) => {
-        if (lj === li && pj === pi) return;
-        const beneath = lj < li || (lj === li && pj < pi) || bgFlags[lj];
-        if (!beneath) return;
-        const b = pathBBox(d);
-        if (!b || x < b.minX || x > b.maxX || y < b.minY || y > b.maxY) return;
-        if (pathContainsPoint(d, x, y)) kill.add(keyOf(lj, pj));
-      });
-    });
-    const { layers, meta } = removePathKeys(item, kill);
-    commitLayers(layers, meta, item.groupNames ?? {}, new Set());
-  };
-
-  const selGuard = (li: number, pi: number): boolean => {
-    const item = active;
-    if (!item?.result) return false;
-    if (item.result.layers[li]?.locked) return false;
-    if (activeGroup && alignedMetaOf(item)[li]?.[pi]?.group !== activeGroup) return false;
+  const selGuardId = (doc: Doc, id: string): boolean => {
+    const f = findPath(doc, id);
+    if (!f || f.layer.locked || f.path.locked) return false;
+    if (activeGroup && f.path.group !== activeGroup) return false;
     return true;
   };
 
+  /** Magic eraser: removes the clicked path AND anything underneath it at
+   *  that point so it leaves transparency (never reveals a shape below). */
+  const erasePath = (li: number, pi: number, x: number, y: number) => {
+    const item = active;
+    const doc = item?.doc;
+    if (!item?.result || !doc) return;
+    const clickedId = idAt(item, li, pi);
+    const clicked = clickedId ? findPath(doc, clickedId) : null;
+    if (!clicked || clicked.layer.locked || clicked.path.locked) return;
+    const res = item.result;
+    const kill = new Set<string>([clickedId!]);
+    const bgFlags = res.layers.map((l) => isBackgroundLayer(l, res.width, res.height));
+    doc.layers.forEach((l, lj) => {
+      if (l.locked) return;
+      l.paths.forEach((p, pj) => {
+        if (p.id === clickedId || p.locked) return;
+        const beneath = lj < clicked.layerIndex || (lj === clicked.layerIndex && pj < clicked.pathIndex) || bgFlags[lj];
+        if (!beneath) return;
+        const b = pathBBox(p.d);
+        if (!b || x < b.minX || x > b.maxX || y < b.minY || y > b.maxY) return;
+        if (pathContainsPoint(p.d, x, y)) kill.add(p.id);
+      });
+    });
+    commitDoc(deletePaths(doc, kill), t.magicEraser, new Set());
+  };
+
   const onSelectPath = (li: number, pi: number, additive: boolean) => {
-    if (!selGuard(li, pi)) return;
-    const key = keyOf(li, pi);
-    setSelected((prev) => {
+    const item = active;
+    if (!item?.doc) return;
+    const id = idAt(item, li, pi);
+    if (!id || !selGuardId(item.doc, id)) return;
+    setSelectedIds((prev) => {
       if (additive) {
         const s2 = new Set(prev);
-        if (s2.has(key)) s2.delete(key); else s2.add(key);
+        if (s2.has(id)) s2.delete(id); else s2.add(id);
         return s2;
       }
-      return prev.has(key) ? prev : new Set([key]);
+      return prev.has(id) ? prev : new Set([id]);
     });
   };
 
   const onSelectMany = (keys: string[], additive: boolean) => {
-    const valid = keys.filter((k) => { const { li, pi } = parseKey(k); return selGuard(li, pi); });
-    setSelected((prev) => (additive ? new Set([...prev, ...valid]) : new Set(valid)));
+    const item = active;
+    if (!item?.doc) return;
+    const doc = item.doc;
+    const ids = keys
+      .map((k) => { const { li, pi } = parseKey(k); return idAt(item, li, pi); })
+      .filter((id): id is string => !!id && selGuardId(doc, id));
+    setSelectedIds((prev) => (additive ? new Set([...prev, ...ids]) : new Set(ids)));
   };
 
+  const eligibleIds = (doc: Doc, respectGroup = true): string[] => {
+    const out: string[] = [];
+    for (const l of doc.layers) {
+      if (l.locked || !l.visible) continue;
+      for (const p of l.paths) {
+        if (p.locked || p.visible === false) continue;
+        if (respectGroup && activeGroup && p.group !== activeGroup) continue;
+        out.push(p.id);
+      }
+    }
+    return out;
+  };
+
+  const selectAllPaths = () => { const d = active?.doc; if (d) setSelectedIds(new Set(eligibleIds(d))); };
+  const deselectPaths = () => setSelectedIds(new Set());
+  const selectInverse = () => {
+    const d = active?.doc; if (!d) return;
+    setSelectedIds((prev) => new Set(eligibleIds(d).filter((id) => !prev.has(id))));
+  };
+
+  const unlockedSelected = (doc: Doc): Set<string> =>
+    new Set([...selectedIds].filter((id) => { const f = findPath(doc, id); return !!f && !f.layer.locked && !f.path.locked; }));
+
   const deleteSelected = () => {
-    const item = active;
-    if (!item?.result || selected.size === 0) return;
-    const keys = new Set([...selected].filter((k) => { const { li } = parseKey(k); return !item.result!.layers[li]?.locked; }));
-    if (!keys.size) return;
-    const { layers, meta } = removePathKeys(item, keys);
-    commitLayers(layers, meta, item.groupNames ?? {}, new Set());
+    const doc = active?.doc;
+    if (!doc || !selectedIds.size) return;
+    const kill = unlockedSelected(doc);
+    if (!kill.size) return;
+    commitDoc(deletePaths(doc, kill), t.delete, new Set());
   };
 
   const moveSelected = (items: { li: number; pi: number }[], dx: number, dy: number) => {
     const item = active;
-    if (!item?.result) return;
-    const set = new Set(items.map(({ li, pi }) => keyOf(li, pi)));
-    const layers = item.result.layers.map((l, li) =>
-      l.locked ? l : { ...l, paths: l.paths.map((d, pi) => (set.has(keyOf(li, pi)) ? translatePathD(d, dx, dy) : d)) });
-    commitLayers(layers, cloneMeta(alignedMetaOf(item)), item.groupNames ?? {});
+    const doc = item?.doc;
+    if (!doc || (!dx && !dy)) return;
+    const ids = new Set<string>();
+    for (const { li, pi } of items) { const id = idAt(item, li, pi); if (id) ids.add(id); }
+    if (!ids.size) return;
+    lastTransformRef.current = { dx, dy };
+    commitDoc(movePaths(doc, ids, dx, dy), "Move");
   };
 
   const recolorSelected = (hex: string) => {
-    const item = active;
-    if (!item?.result || selected.size === 0) return;
-    const norm = normalizeColor(hex);
-    const meta0 = alignedMetaOf(item);
-    const extracted: { d: string; m: PathMeta }[] = [];
-    item.result.layers.forEach((l, li) => {
-      if (l.locked) return;
-      l.paths.forEach((d, pi) => { if (selected.has(keyOf(li, pi))) extracted.push({ d, m: { ...meta0[li][pi] } }); });
-    });
-    if (!extracted.length) return;
-    const layers: ColorLayer[] = [];
-    const meta: PathMeta[][] = [];
-    item.result.layers.forEach((l, li) => {
-      if (l.locked) { layers.push({ ...l, paths: [...l.paths] }); meta.push(meta0[li].map((m) => ({ ...m }))); return; }
-      const idxs = l.paths.map((_, pi) => pi).filter((pi) => !selected.has(keyOf(li, pi)));
-      if (!idxs.length) return;
-      layers.push({ ...l, paths: idxs.map((pi) => l.paths[pi]) });
-      meta.push(idxs.map((pi) => ({ ...meta0[li][pi] })));
-    });
-    let ti = layers.findIndex((l) => normalizeColor(l.color) === norm);
-    if (ti < 0) { layers.push({ color: norm, paths: [], visible: true }); meta.push([]); ti = layers.length - 1; }
-    const newSel = new Set<string>();
-    extracted.forEach((e) => {
-      layers[ti].paths.push(e.d);
-      meta[ti].push(e.m);
-      newSel.add(keyOf(ti, layers[ti].paths.length - 1));
-    });
-    commitLayers(layers, meta, item.groupNames ?? {}, newSel);
+    const doc = active?.doc;
+    if (!doc || !selectedIds.size) return;
+    const { doc: nd, movedIds } = recolorPaths(doc, unlockedSelected(doc), hex);
+    if (movedIds.size) commitDoc(nd, "Recolor", movedIds);
   };
 
   const groupSelected = () => {
-    const item = active;
-    if (!item?.result || selected.size === 0) return;
+    const doc = active?.doc;
+    if (!doc || !selectedIds.size) return;
     const gid = `g${++groupSeqRef.current}`;
-    const meta = cloneMeta(alignedMetaOf(item));
-    selected.forEach((k) => { const { li, pi } = parseKey(k); if (meta[li]?.[pi]) meta[li][pi] = { group: gid }; });
-    const names = { ...(item.groupNames ?? {}), [gid]: `${t.group} ${groupSeqRef.current}` };
-    commitLayers(item.result.layers, meta, names);
+    const nd = setPathGroup(doc, selectedIds, gid);
+    nd.groups = { ...nd.groups, [gid]: `${t.group} ${groupSeqRef.current}` };
+    commitDoc(nd, t.group);
   };
 
   const ungroupSelected = () => {
-    const item = active;
-    if (!item?.result || selected.size === 0) return;
-    const meta0 = alignedMetaOf(item);
+    const doc = active?.doc;
+    if (!doc || !selectedIds.size) return;
     const gids = new Set<string>();
-    selected.forEach((k) => { const { li, pi } = parseKey(k); const g = meta0[li]?.[pi]?.group; if (g) gids.add(g); });
+    selectedIds.forEach((id) => { const g = findPath(doc, id)?.path.group; if (g) gids.add(g); });
     if (!gids.size) return;
-    const meta = meta0.map((row) => row.map((m) => (m.group && gids.has(m.group) ? { group: null } : { ...m })));
-    commitLayers(item.result.layers, meta, item.groupNames ?? {});
+    const all = new Set<string>();
+    doc.layers.forEach((l) => l.paths.forEach((p) => { if (p.group && gids.has(p.group)) all.add(p.id); }));
+    commitDoc(setPathGroup(doc, all, null), t.ungroup);
   };
 
-  const separatePaths = (keys: Set<string> | null) => {
-    const item = active;
-    if (!item?.result) return;
-    const meta0 = alignedMetaOf(item);
-    const layers: ColorLayer[] = [];
-    const meta: PathMeta[][] = [];
-    const newSel = new Set<string>();
-    let changed = false;
-    item.result.layers.forEach((l, li) => {
-      const row: string[] = [];
-      const mrow: PathMeta[] = [];
-      const newLi = layers.length;
-      l.paths.forEach((d, pi) => {
-        const key = keyOf(li, pi);
-        const targeted = !l.locked && (!keys || keys.has(key));
-        const pieces = targeted ? splitSubpaths(d) : [d];
-        if (!targeted) pieces.length = 1;
-        if (pieces.length > 1) changed = true;
-        pieces.forEach((pc) => {
-          if (keys && keys.has(key)) newSel.add(keyOf(newLi, row.length));
-          row.push(pc);
-          mrow.push({ ...meta0[li][pi] });
-        });
-      });
-      layers.push({ ...l, paths: row });
-      meta.push(mrow);
+  const separatePaths = (ids: Set<string> | null) => {
+    const doc = active?.doc;
+    if (!doc) return;
+    const { doc: nd, changed, piecesOf } = replacePaths(doc, ids, (d) => {
+      const pieces = splitSubpaths(d);
+      return pieces.length > 1 ? pieces : null;
     });
     if (!changed) return;
-    commitLayers(layers, meta, item.groupNames ?? {}, keys ? newSel : undefined);
+    const newSel = ids ? new Set([...ids].flatMap((id) => piecesOf.get(id) ?? [id])) : undefined;
+    commitDoc(nd, t.separateObjects, newSel);
   };
 
   const knifeStroke = (pts: { x: number; y: number }[]) => {
-    const item = active;
-    if (!item?.result || pts.length < 2) return;
-    const meta0 = alignedMetaOf(item);
-    const layers: ColorLayer[] = [];
-    const meta: PathMeta[][] = [];
-    const newSel = new Set<string>();
-    let changed = false;
-    item.result.layers.forEach((l, li) => {
-      const row: string[] = [];
-      const mrow: PathMeta[] = [];
-      const newLi = layers.length;
-      l.paths.forEach((d, pi) => {
-        const key = keyOf(li, pi);
-        const targeted = !l.locked && l.visible && (selected.size === 0 || selected.has(key)) &&
-          (!activeGroup || meta0[li][pi].group === activeGroup);
-        let pieces = [d];
-        if (targeted) {
-          for (let i = 0; i < pts.length - 1; i++) {
-            pieces = pieces.flatMap((pc) => slicePathByLine(pc, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y));
-          }
-        }
-        if (pieces.length !== 1 || pieces[0] !== d) changed = true;
-        pieces.forEach((pc) => {
-          if (selected.has(key)) newSel.add(keyOf(newLi, row.length));
-          row.push(pc);
-          mrow.push({ ...meta0[li][pi] });
-        });
-      });
-      layers.push({ ...l, paths: row });
-      meta.push(mrow);
+    const doc = active?.doc;
+    if (!doc || pts.length < 2) return;
+    const targets = new Set<string>();
+    for (const l of doc.layers) {
+      if (l.locked || !l.visible) continue;
+      for (const p of l.paths) {
+        if (p.locked || p.visible === false) continue;
+        if (selectedIds.size && !selectedIds.has(p.id)) continue;
+        if (activeGroup && p.group !== activeGroup) continue;
+        targets.add(p.id);
+      }
+    }
+    if (!targets.size) return;
+    const { doc: nd, changed, piecesOf } = replacePaths(doc, targets, (d) => {
+      let pieces = [d];
+      for (let i = 0; i < pts.length - 1; i++) {
+        pieces = pieces.flatMap((pc) => slicePathByLine(pc, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y));
+      }
+      return pieces.length === 1 && pieces[0] === d ? null : pieces;
     });
     if (!changed) return;
-    commitLayers(layers, meta, item.groupNames ?? {}, selected.size ? newSel : undefined);
+    const newSel = selectedIds.size ? new Set([...selectedIds].flatMap((id) => piecesOf.get(id) ?? [id])) : undefined;
+    commitDoc(nd, t.knife, newSel);
+  };
+
+  const lockSelection = () => {
+    const doc = active?.doc;
+    if (!doc || !selectedIds.size) return;
+    commitDoc(setPathsLocked(doc, selectedIds, true), t.lockSelection, new Set());
+  };
+  const unlockAllPaths = () => {
+    const doc = active?.doc;
+    if (!doc) return;
+    const ids = new Set<string>();
+    doc.layers.forEach((l) => l.paths.forEach((p) => { if (p.locked) ids.add(p.id); }));
+    if (ids.size) commitDoc(setPathsLocked(doc, ids, false), t.unlockAll);
+  };
+  const hideSelection = () => {
+    const doc = active?.doc;
+    if (!doc || !selectedIds.size) return;
+    commitDoc(setPathsVisible(doc, selectedIds, false), t.hideSelection, new Set());
+  };
+  const showAllPaths = () => {
+    const doc = active?.doc;
+    if (!doc) return;
+    const ids = new Set<string>();
+    doc.layers.forEach((l) => l.paths.forEach((p) => { if (p.visible === false) ids.add(p.id); }));
+    if (ids.size) commitDoc(setPathsVisible(doc, ids, true), t.showAll);
+  };
+
+  const arrangeSelection = (mode: ArrangeMode) => {
+    const doc = active?.doc;
+    if (!doc || !selectedIds.size) return;
+    const label = mode === "front" ? t.arrangeFront : mode === "forward" ? t.arrangeForward : mode === "backward" ? t.arrangeBackward : t.arrangeBack;
+    commitDoc(arrangePaths(doc, unlockedSelected(doc), mode), label);
+  };
+
+  const alignSelection = (mode: AlignMode) => {
+    const doc = active?.doc;
+    if (!doc || !selectedIds.size) return;
+    let target = pathsBBox(doc, selectedIds);
+    if (!target) return;
+    if (selectedIds.size === 1) {
+      const a = activeArtboard(doc);
+      target = { minX: a.x, minY: a.y, maxX: a.x + a.w, maxY: a.y + a.h };
+    }
+    commitDoc(alignPaths(doc, unlockedSelected(doc), mode, target), "Align");
+  };
+
+  const distributeSelection = (axis: "x" | "y") => {
+    const doc = active?.doc;
+    if (!doc || selectedIds.size < 3) return;
+    commitDoc(distributePaths(doc, selectedIds, axis), axis === "x" ? t.distributeH : t.distributeV);
+  };
+
+  const duplicateSelection = () => {
+    const doc = active?.doc;
+    if (!doc || !selectedIds.size) return;
+    const { doc: d1, newIds } = duplicatePaths(doc, unlockedSelected(doc));
+    if (!newIds.size) return;
+    lastTransformRef.current = { dx: 10, dy: 10 };
+    commitDoc(movePaths(d1, newIds, 10, 10), t.duplicate, newIds);
+  };
+
+  /** Ctrl+D: repeat last transform if there is one, else duplicate. */
+  const transformAgain = () => {
+    const doc = active?.doc;
+    if (!doc || !selectedIds.size) return;
+    const d = lastTransformRef.current;
+    if (!d) { duplicateSelection(); return; }
+    commitDoc(movePaths(doc, unlockedSelected(doc), d.dx, d.dy), t.transformAgain);
+  };
+
+  const copySelection = () => {
+    const doc = active?.doc;
+    if (!doc) return;
+    const items: { d: string; color: string; group: string | null; groupName?: string }[] = [];
+    for (const l of doc.layers) for (const p of l.paths) {
+      if (selectedIds.has(p.id)) items.push({ d: p.d, color: l.color, group: p.group, groupName: p.group ? doc.groups[p.group] : undefined });
+    }
+    clipboardRef.current = items;
+  };
+  const cutSelection = () => { copySelection(); deleteSelected(); };
+  const pastePaths = (inPlace: boolean) => {
+    const doc = active?.doc;
+    const clip = clipboardRef.current;
+    if (!doc || !clip.length) return;
+    const out = cloneDoc(doc);
+    const byColor = new Map<string, typeof clip>();
+    clip.forEach((c) => { const a = byColor.get(c.color) ?? []; a.push(c); byColor.set(c.color, a); });
+    const newIds = new Set<string>();
+    for (const [color, arr] of byColor) {
+      let layer = out.layers.find((l) => normalizeColor(l.color) === normalizeColor(color));
+      if (!layer) {
+        layer = { id: `l${out.layers.length + 1}-${++out.seq}`, color: normalizeColor(color), visible: true, paths: [] };
+        out.layers.push(layer);
+      }
+      for (const c of arr) {
+        let g: string | null = null;
+        if (c.group) {
+          g = c.group;
+          if (c.groupName && !out.groups[g]) out.groups[g] = c.groupName;
+          if (!out.groups[g]) { g = `g${++groupSeqRef.current}`; out.groups[g] = c.groupName ?? `${t.group} ${groupSeqRef.current}`; }
+        }
+        const np = { id: `p${++out.seq}`, d: inPlace ? c.d : translatePathD(c.d, 10, 10), group: g };
+        layer.paths.push(np);
+        newIds.add(np.id);
+      }
+    }
+    commitDoc(out, inPlace ? t.pasteInPlace : t.paste, newIds);
   };
 
   const renameLayer = (idx: number, name: string) => {
-    const item = active;
-    if (!item?.result) return;
-    beginChange();
-    const layers = item.result.layers.map((l, i) => (i === idx ? { ...l, name: name || undefined } : l));
-    setItems((prev) => prev.map((i) => (i.id === item.id && i.result ? { ...i, result: { ...i.result, layers } } : i)));
+    const doc = active?.doc;
+    const layer = doc?.layers[idx];
+    if (!doc || !layer) return;
+    pushHistory("Rename layer", false);
+    setItems((prev) => prev.map((i) => (i.id === active!.id ? withDoc(i, updateLayer(doc, layer.id, { name: name || undefined })) : i)));
   };
 
   const toggleLockLayer = (idx: number) => {
-    const item = active;
-    if (!item?.result) return;
-    const layers = item.result.layers.map((l, i) => (i === idx ? { ...l, locked: !l.locked } : l));
-    commitLayers(layers, cloneMeta(alignedMetaOf(item)), item.groupNames ?? {});
+    const doc = active?.doc;
+    const layer = doc?.layers[idx];
+    if (!doc || !layer) return;
+    commitDoc(updateLayer(doc, layer.id, { locked: !layer.locked }), t.lock);
   };
 
   const reorderLayer = (idx: number, dir: 1 | -1) => {
-    const item = active;
-    if (!item?.result) return;
-    const j = idx + dir;
-    if (j < 0 || j >= item.result.layers.length) return;
-    const layers = [...item.result.layers];
-    const meta = cloneMeta(alignedMetaOf(item));
-    [layers[idx], layers[j]] = [layers[j], layers[idx]];
-    [meta[idx], meta[j]] = [meta[j], meta[idx]];
-    const sel = new Set<string>();
-    selected.forEach((k) => { const { li, pi } = parseKey(k); sel.add(keyOf(li === idx ? j : li === j ? idx : li, pi)); });
-    commitLayers(layers, meta, item.groupNames ?? {}, sel);
+    const doc = active?.doc;
+    const layer = doc?.layers[idx];
+    if (!doc || !layer) return;
+    commitDoc(moveLayer(doc, layer.id, dir), "Reorder layer");
   };
 
   const recolorLayer = (idx: number, hex: string) => {
-    const item = active;
-    if (!item?.result) return;
-    const layers = item.result.layers.map((l, i) => (i === idx ? { ...l, color: normalizeColor(hex) } : l));
-    commitLayers(layers, cloneMeta(alignedMetaOf(item)), item.groupNames ?? {});
+    const doc = active?.doc;
+    const layer = doc?.layers[idx];
+    if (!doc || !layer) return;
+    commitDoc(updateLayer(doc, layer.id, { color: normalizeColor(hex) }), "Recolor layer");
   };
 
   const escapeSel = () => {
     if (activeGroup) setActiveGroup(null);
-    else if (selected.size) setSelected(new Set());
+    else if (selectedIds.size) setSelectedIds(new Set());
   };
 
-  const keyHandlersRef = useRef({ undo, redo, exportSvg, deleteSelected, groupSelected, ungroupSelected, escapeSel });
-  keyHandlersRef.current = { undo, redo, exportSvg, deleteSelected, groupSelected, ungroupSelected, escapeSel };
+  /* ---------- Phase 1: save / print / workspace mutation helpers ---------- */
+  const saveDocNow = useCallback(async (announce = true) => {
+    for (const i of itemsRef.current) {
+      if (i.doc) await saveDocRecord(i.id, serializeDoc(i.doc), i.file ?? null, i.name);
+    }
+    await saveMetaValue("settings", settingsRef.current);
+    if (announce) showToast(tRef.current.savedLocal);
+  }, [showToast]);
+
+  const [printSvg, setPrintSvg] = useState<string | null>(null);
+  const printDoc = useCallback(() => {
+    const item = itemsRef.current.find((i) => i.id === activeIdRef.current) ?? itemsRef.current[itemsRef.current.length - 1];
+    if (!item) return;
+    const b = buildFor(item);
+    if (!b) return;
+    setPrintSvg(b.svg);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      window.print();
+      setTimeout(() => setPrintSvg(null), 800);
+    }));
+  }, []);
+
+  /** Mutate active doc without a history entry (view preferences). */
+  const mutateDocQuiet = (fn: (doc: Doc) => void) => {
+    const item = active;
+    if (!item?.doc) return;
+    const nd = cloneDoc(item.doc);
+    fn(nd);
+    setItems((prev) => prev.map((i) => (i.id === item.id ? withDoc(i, nd) : i)));
+  };
+
+  const toggleWsFlag = (key: "rulers" | "gridShow" | "snapGrid" | "snapPoint" | "smartGuides" | "guidesLocked") => {
+    mutateDocQuiet((d) => { d.workspace[key] = !d.workspace[key]; });
+  };
+  const toggleOutline = () => setOutline((v) => !v);
+
+  const saveAsDoc = () => {
+    const item = active;
+    if (!item?.doc) return;
+    download(`${sanitizeName(item.projectName || item.name)}.vstudio.json`, new Blob([serializeDoc(item.doc)], { type: "application/json" }));
+  };
+
+  const revertDoc = async () => {
+    const item = active;
+    if (!item?.doc) return;
+    const { docs } = await loadAutosave();
+    const rec = docs.find((d) => d.record.id === item.id);
+    const doc = rec ? parseDoc(rec.record.docJson) : null;
+    if (!doc) { showToast(tRef.current.noResult); return; }
+    commitDoc(doc, tRef.current.revertDoc);
+  };
+
+  const openPanel = (tab: PanelTab) => { setPanelTab(tab); setDockHidden(false); setMobilePanels(true); };
+
+  const clearGuides = () => {
+    const doc = active?.doc;
+    if (!doc || !doc.workspace.guides.length) return;
+    const nd = cloneDoc(doc);
+    nd.workspace.guides = [];
+    commitDoc(nd, t.clearGuides);
+  };
+
+  const setActiveArtboardId = (id: string) => mutateDocQuiet((d) => { d.activeArtboardId = id; });
+  const addArtboardPreset = (presetId: string) => {
+    const doc = active?.doc; if (!doc) return;
+    const preset = ARTBOARD_PRESETS.find((x) => x.id === presetId);
+    const [w, h] = preset ? presetSizePx(preset) : [800, 600];
+    const name = presetId === "a4" ? t.presetA4 : presetId === "letter" ? t.presetLetter : presetId === "hd" ? t.presetHd : presetId === "square" ? t.presetSquare : presetId === "story" ? t.presetStory : t.presetWeb;
+    commitDoc(addArtboard(doc, name, w, h).doc, t.addArtboard);
+  };
+  const addBlankArtboard = () => { const doc = active?.doc; if (doc) commitDoc(addArtboard(doc).doc, t.addArtboard); };
+  const duplicateArtboardById = (id: string) => { const doc = active?.doc; if (doc) commitDoc(duplicateArtboard(doc, id).doc, t.duplicateArtboard); };
+  const deleteArtboardById = (id: string) => { const doc = active?.doc; if (doc) commitDoc(deleteArtboard(doc, id), t.deleteArtboard); };
+  const renameArtboard = (id: string, name: string) => mutateDocQuiet((d) => { const a = d.artboards.find((x) => x.id === id); if (a) a.name = name; });
+  const updateActiveArtboard = (patch: { name?: string; x?: number; y?: number; w?: number; h?: number }) =>
+    mutateDocQuiet((d) => { const a = d.artboards.find((x) => x.id === d.activeArtboardId); if (a) Object.assign(a, patch); });
+
+  const createArtboardRect = (x: number, y: number, w: number, h: number) => {
+    const doc = active?.doc; if (!doc) return;
+    const nd = cloneDoc(doc);
+    const id = uid();
+    nd.artboards.push({ id, name: `${t.artboardName} ${nd.artboards.length + 1}`, x: Math.round(x), y: Math.round(y), w: Math.max(1, Math.round(w)), h: Math.max(1, Math.round(h)) });
+    nd.activeArtboardId = id;
+    commitDoc(nd, t.addArtboard);
+  };
+  const createGuide = (axis: "x" | "y", pos: number) => { const doc = active?.doc; if (doc) commitDoc(addGuide(doc, axis, pos), t.showGuides); };
+  const moveGuideById = (id: string, pos: number) => { const doc = active?.doc; if (doc) commitDoc(moveGuide(doc, id, pos), t.showGuides); };
+  const deleteGuideById = (id: string) => { const doc = active?.doc; if (doc) commitDoc(deleteGuide(doc, id), t.clearGuides); };
+
+  const setDocTitle = (v: string) => {
+    const item = active;
+    if (!item?.doc) return;
+    setProjectName(v);
+    setItems((prev) => prev.map((i) => {
+      if (i.id !== item.id) return i;
+      const nd = cloneDoc(i.doc!);
+      nd.title = v;
+      return { ...withDoc(i, nd), projectName: v };
+    }));
+  };
+  const setDocUnits = (u: Doc["units"]) => mutateDocQuiet((d) => { d.units = u; });
+
+  const keyHandlersRef = useRef({
+    undo, redo, exportSvg, deleteSelected, groupSelected, ungroupSelected, escapeSel,
+    saveDocNow, printDoc, selectAllPaths, deselectPaths, selectInverse, toggleWsFlag, toggleOutline,
+    cutSelection, copySelection, pastePaths, transformAgain,
+    lockSelection, hideSelection,
+    arrangeFront: () => arrangeSelection("front"), arrangeForward: () => arrangeSelection("forward"),
+    arrangeBackward: () => arrangeSelection("backward"), arrangeBack: () => arrangeSelection("back"),
+  });
+  keyHandlersRef.current = {
+    undo, redo, exportSvg, deleteSelected, groupSelected, ungroupSelected, escapeSel,
+    saveDocNow, printDoc, selectAllPaths, deselectPaths, selectInverse, toggleWsFlag, toggleOutline,
+    cutSelection, copySelection, pastePaths, transformAgain,
+    lockSelection, hideSelection,
+    arrangeFront: () => arrangeSelection("front"), arrangeForward: () => arrangeSelection("forward"),
+    arrangeBackward: () => arrangeSelection("backward"), arrangeBack: () => arrangeSelection("back"),
+  };
 
   /* AI background removal: MediaPipe selfie segmentation (Apache-2.0),
      self-hosted from the npm package (WASM + models in public/selfie/), so
@@ -772,14 +1119,14 @@ export default function StudioPage() {
   };
 
   const tabBtn = (id: typeof panelTab, label: string) => (
-    <button key={id} className="vs-tab vs-touch flex-1 h-11 text-sm border-b-2 border-transparent vs-dim"
+    <button key={id} className="vs-tab vs-touch flex-none px-3 h-11 text-sm border-b-2 border-transparent vs-dim whitespace-nowrap"
       data-active={panelTab === id} onClick={() => setPanelTab(id)} aria-pressed={panelTab === id}>
       {label}
     </button>
   );
 
   return (
-    <div className="h-dvh flex flex-col" dir={isRtl(lang) ? "rtl" : "ltr"}>
+    <div id="vs-app" className="h-dvh flex flex-col" dir={isRtl(lang) ? "rtl" : "ltr"}>
       <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp" multiple hidden
         onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ""; }} />
 
@@ -787,33 +1134,86 @@ export default function StudioPage() {
         t={t} lang={lang} setLang={setLang} theme={theme}
         toggleTheme={() => setTheme((x) => (x === "dark" ? "light" : "dark"))}
         onOpen={() => fileInputRef.current?.click()}
+        onNew={newBlankDoc}
+        onSave={saveDocNow}
+        onSaveAs={saveAsDoc}
+        onRevert={revertDoc}
+        onPrint={printDoc}
+        onDocumentSetup={() => openPanel("properties")}
         onUndo={undo} onRedo={redo} canUndo={canUndo} canRedo={canRedo}
+        onCut={cutSelection} onCopy={copySelection}
+        onPasteInPlace={() => pastePaths(true)} onPasteOffset={() => pastePaths(false)}
+        onDuplicate={duplicateSelection}
+        onSelectAll={selectAllPaths} onDeselect={deselectPaths} onSelectInverse={selectInverse}
+        onGroup={groupSelected} onUngroup={ungroupSelected}
+        onLockSelection={lockSelection} onUnlockAll={unlockAllPaths}
+        onHideSelection={hideSelection} onShowAll={showAllPaths}
+        onArrangeFront={() => arrangeSelection("front")} onArrangeForward={() => arrangeSelection("forward")}
+        onArrangeBackward={() => arrangeSelection("backward")} onArrangeBack={() => arrangeSelection("back")}
+        onAlign={alignSelection} onDistribute={distributeSelection}
+        hasSelection={selectedIds.size > 0}
+        hasDoc={!!active?.doc}
         onExportSvg={exportSvg} onExportEps={exportEps} onExportPng={exportPng} onZip={exportZip}
         onFit={() => artboardRef.current?.fit()}
         onZoomIn={() => artboardRef.current?.zoomBy(1.4)}
         onZoomOut={() => artboardRef.current?.zoomBy(1 / 1.4)}
-        onZoom100={() => artboardRef.current?.actual100()}
-        outline={outline} toggleOutline={() => setOutline((v) => !v)}
+        onZoom100={() => artboardRef.current?.zoomTo(1)}
+        outline={outline} toggleOutline={toggleOutline}
+        ws={{
+          rulers: active?.doc?.workspace.rulers ?? false,
+          gridShow: active?.doc?.workspace.gridShow ?? false,
+          snapGrid: active?.doc?.workspace.snapGrid ?? false,
+          snapPoint: active?.doc?.workspace.snapPoint ?? false,
+          smartGuides: active?.doc?.workspace.smartGuides ?? false,
+          guidesLocked: active?.doc?.workspace.guidesLocked ?? false,
+          hasGuides: (active?.doc?.workspace.guides.length ?? 0) > 0,
+        }}
+        onToggleWs={toggleWsFlag}
+        onClearGuides={clearGuides}
+        dockHidden={dockHidden}
+        onOpenPanel={openPanel}
+        onToggleDock={() => setDockHidden((v) => !v)}
+        onShowShortcuts={() => setHelpDialog("shortcuts")}
+        onShowAbout={() => setHelpDialog("about")}
         canExport={canExport}
       />
 
+      {items.length > 1 && (
+      <div className="vs-panel border-b vs-line flex items-end gap-1 px-2 pt-1.5 overflow-x-auto vs-scroll flex-none relative z-20" role="tablist" aria-label={t.documentsWord}>
+        {items.map((i) => (
+          <div key={i.id} className={`flex items-center gap-1 rounded-t-lg px-2.5 h-9 flex-none border border-b-0 ${i.id === activeId ? "vs-panel2 vs-line text-[var(--text)]" : "text-[var(--dim)] hover:bg-[var(--panel-2)]"}`}>
+            <button role="tab" aria-selected={i.id === activeId} className="vs-touch px-1 max-w-[150px] truncate text-[13px]"
+              onClick={() => setActiveId(i.id)} title={i.projectName || i.name}>{i.projectName || i.name}</button>
+            <button className="vs-touch w-6 h-6 grid place-items-center rounded-md hover:bg-[var(--panel-2)]"
+              onClick={() => removeItem(i.id)} aria-label={`${t.delete} ${i.projectName || i.name}`}>
+              <IconX size={12} />
+            </button>
+          </div>
+        ))}
+        <button className="vs-touch w-9 h-9 grid place-items-center rounded-md hover:bg-[var(--panel-2)] flex-none mb-0.5"
+          onClick={() => fileInputRef.current?.click()} aria-label={t.openShort}><IconUpload size={16} /></button>
+      </div>
+    )}
       <div className="flex-1 flex min-h-0 relative">
         {/* center column */}
-        <main className="flex-1 flex flex-col min-w-0 relative min-h-0">
+      <main className="flex-1 flex flex-col min-w-0 relative min-h-0">
           <Artboard
             ref={artboardRef} item={active ?? null} tool={tool} spaceHeld={spaceHeld}
             exportTransparent={exportTransparent} removeBackground={settings.removeBackground}
             onErasePath={erasePath}
-            selected={selected} activeGroup={activeGroup}
+            selected={selectedKeys} activeGroup={activeGroup}
             onSelectPath={onSelectPath} onSelectMany={onSelectMany}
             onMovePaths={moveSelected} onKnifeStroke={knifeStroke}
             onEnterGroup={(li, pi) => { const g = active ? alignedMetaOf(active)[li]?.[pi]?.group : null; if (g) setActiveGroup(g); }}
             onDeleteSel={deleteSelected} onRecolorSel={recolorSelected}
             onGroupSel={groupSelected} onUngroupSel={ungroupSelected}
-            onSeparateSel={() => separatePaths(new Set(selected))}
+            onSeparateSel={() => separatePaths(selectedIds)}
             outline={outline} showOriginal={compare || compareHold} t={t}
             onBrowse={() => fileInputRef.current?.click()} onSample={loadSample}
             onZoomPct={setZoomPct}
+            doc={active?.doc ?? null}
+            onGuideCreate={createGuide} onGuideMove={moveGuideById} onGuideDelete={deleteGuideById}
+            onArtboardSelect={setActiveArtboardId} onArtboardCreate={createArtboardRect}
           />
           <Toolbar t={t} tool={tool} setTool={setTool} compare={compare || compareHold}
             toggleCompare={() => setCompare((v) => !v)}
@@ -826,16 +1226,21 @@ export default function StudioPage() {
         </main>
 
         {/* right panels: static column on desktop, bottom sheet on mobile */}
-        <aside className={`vs-panel border-s vs-line flex flex-col flex-none w-full md:w-[330px] md:static md:translate-y-0
+        <aside className={`vs-panel border-s vs-line ${dockHidden ? "hidden" : "flex"} flex-col flex-none w-full md:w-[330px] md:static md:translate-y-0
             max-md:fixed max-md:inset-x-0 max-md:bottom-0 max-md:z-40 max-md:max-h-[64dvh] max-md:rounded-t-2xl max-md:shadow-2xl
             max-md:border-t transition-transform duration-200 ${mobilePanels ? "max-md:translate-y-0" : "max-md:translate-y-full"}`}>
           <div className="flex items-center border-b vs-line flex-none px-1">
-            <span className="flex flex-1">
+            <span className="flex flex-1 overflow-x-auto vs-scroll">
               {tabBtn("trace", t.imageTrace)}
               {tabBtn("layers", t.colorLayers)}
+              {tabBtn("properties", t.properties)}
+              {tabBtn("align", t.alignPanel)}
+              {tabBtn("artboards", t.artboardsPanel)}
+              {tabBtn("history", t.historyPanel)}
               {tabBtn("export", t.export)}
             </span>
-            <button className="md:hidden vs-touch w-10 h-11 grid place-items-center" onClick={() => setMobilePanels(false)} aria-label={t.close}>▾</button>
+            <button className="hidden md:grid vs-touch w-10 h-11 place-items-center flex-none" onClick={() => setDockHidden(true)} aria-label={t.hidePanels}><IconX size={16} /></button>
+            <button className="md:hidden vs-touch w-10 h-11 grid place-items-center flex-none" onClick={() => setMobilePanels(false)} aria-label={t.close}>▾</button>
           </div>
           {panelTab === "trace" && (
             <div className="overflow-y-auto vs-scroll flex-1 min-h-0">
@@ -844,7 +1249,32 @@ export default function StudioPage() {
           )}
           {panelTab === "layers" && (
             <div className="overflow-y-auto vs-scroll flex-1 min-h-0">
-              <LayersPanel t={t} layers={active?.result?.layers} onToggle={toggleLayer} onRename={renameLayer} onToggleLock={toggleLockLayer} onReorder={reorderLayer} onRecolor={recolorLayer} />
+              <LayersPanel t={t} layers={activeView?.layers} onToggle={toggleLayer} onRename={renameLayer} onToggleLock={toggleLockLayer} onReorder={reorderLayer} onRecolor={recolorLayer} />
+            </div>
+          )}
+          {panelTab === "properties" && (
+            <div className="overflow-y-auto vs-scroll flex-1 min-h-0">
+              <PropertiesPanel t={t} doc={active?.doc ?? null} selectionCount={selectedIds.size}
+                onSetTitle={setDocTitle} onSetUnits={setDocUnits}
+                onUpdateArtboard={updateActiveArtboard} onToggleWs={toggleWsFlag} />
+            </div>
+          )}
+          {panelTab === "align" && (
+            <div className="overflow-y-auto vs-scroll flex-1 min-h-0">
+              <AlignPanel t={t} hasSelection={selectedIds.size > 0} onAlign={alignSelection} onDistribute={distributeSelection} />
+            </div>
+          )}
+          {panelTab === "artboards" && (
+            <div className="overflow-y-auto vs-scroll flex-1 min-h-0">
+              <ArtboardsPanel t={t} doc={active?.doc ?? null}
+                onSetActive={setActiveArtboardId} onAddBlank={addBlankArtboard} onAddPreset={addArtboardPreset}
+                onDuplicate={duplicateArtboardById} onDelete={deleteArtboardById} onRename={renameArtboard} />
+            </div>
+          )}
+          {panelTab === "history" && (
+            <div className="overflow-y-auto vs-scroll flex-1 min-h-0">
+              <HistoryPanel t={t} entries={historyEntries} onJump={jumpHistory}
+                onUndo={undo} onRedo={redo} canUndo={canUndo} canRedo={canRedo} />
             </div>
           )}
           {panelTab === "export" && (
@@ -858,14 +1288,14 @@ export default function StudioPage() {
               </div>
               <ExportPanel t={t} canExport={canExport} onSvg={exportSvg} onEps={exportEps} onPng={exportPng} onZip={exportZip}
                 busy={busy} transparent={exportTransparent} onToggleTransparent={setExportTransparent}
-                onZipParts={exportPartsZip} partsLabel={selected.size ? t.exportSelectionParts : t.exportParts} />
+                onZipParts={exportPartsZip} partsLabel={selectedIds.size ? t.exportSelectionParts : t.exportParts} />
             </div>
           )}
         </aside>
 
         {/* mobile panels FAB */}
         <button className="md:hidden fixed bottom-40 end-3 z-30 vs-touch w-12 h-12 rounded-full vs-accent shadow-xl grid place-items-center"
-          onClick={() => setMobilePanels((v) => !v)} aria-label={t.imageTrace}>
+          onClick={() => { setDockHidden(false); setMobilePanels((v) => !v); }} aria-label={t.imageTrace}>
           <IconPanels size={22} />
         </button>
       </div>
@@ -889,6 +1319,42 @@ export default function StudioPage() {
         <div className="fixed bottom-12 left-1/2 -translate-x-1/2 z-[90] vs-panel border vs-line rounded-full shadow-2xl px-4 py-2.5 text-sm max-w-[92vw] truncate">
           {toast}
         </div>
+      )}
+
+      {helpDialog === "shortcuts" && (
+        <Modal title={t.keyboardShortcuts} onClose={() => setHelpDialog(null)}>
+          <ul className="space-y-1.5 text-sm">
+            {([
+              ["Ctrl+O", t.open], ["Ctrl+S", t.saveDoc], ["Ctrl+E", t.downloadSvg], ["Ctrl+P", t.printDoc],
+              ["Ctrl+Z / Ctrl+Shift+Z", `${t.undo} / ${t.redo}`], ["Ctrl+A / Ctrl+Shift+A", `${t.selectAll} / ${t.deselect}`],
+              ["Ctrl+X / C / V", `${t.cut} / ${t.copy} / ${t.paste}`], ["Ctrl+D", t.duplicate],
+              ["Ctrl+G / Ctrl+Shift+G", `${t.group} / ${t.ungroup}`],
+              ["Ctrl+2 / Ctrl+3", `${t.lockSelection} / ${t.hideSelection}`],
+              ["Ctrl+R", t.rulers], ["Ctrl+Y", t.outline], ["Ctrl+U", t.smartGuides],
+              ["Ctrl+ ] [ Alt", `${t.arrangeFront} …`],
+              ["V / H / Z / E / K / L", `${t.select} / ${t.hand} / ${t.zoomTool} / ${t.magicEraser} / ${t.knife} / ${t.lasso}`],
+              ["Shift+O", t.artboardTool], ["B (hold)", t.beforeAfter], ["Space (hold)", t.hand],
+              ["Delete / Esc", `${t.delete} / ${t.deselect}`],
+            ] as [string, string][]).map(([k, v]) => (
+              <li key={k} className="flex items-center justify-between gap-3 py-1 border-b vs-line last:border-0">
+                <kbd className="vs-panel2 border vs-line rounded-md px-2 py-0.5 text-xs font-mono flex-none">{k}</kbd>
+                <span className="text-end">{v}</span>
+              </li>
+            ))}
+          </ul>
+        </Modal>
+      )}
+      {helpDialog === "about" && (
+        <Modal title={t.about} onClose={() => setHelpDialog(null)}>
+          <p className="text-sm leading-relaxed">{t.aboutText}</p>
+        </Modal>
+      )}
+
+      {printSvg && (
+        <>
+          <style>{`@media print { #vs-app > *:not(#vs-print-root) { display: none !important; } #vs-print-root { display: block !important; } #vs-print-root svg { width: 100% !important; height: auto !important; } }`}</style>
+          <div id="vs-print-root" style={{ display: "none" }} dangerouslySetInnerHTML={{ __html: printSvg }} />
+        </>
       )}
 
     </div>

@@ -17,6 +17,8 @@ export function buildEps(
   height: number,
   longSide: number,
   title: string,
+  /** Phase 1: export origin (artboard x/y) subtracted before scaling. */
+  origin: { x: number; y: number } = { x: 0, y: 0 },
 ): string {
   const scale = longSide > 0 ? longSide / Math.max(width, height) : 1;
   const W = Math.max(1, Math.round(width * scale));
@@ -25,8 +27,8 @@ export function buildEps(
     const s = (Math.round(n * 100) / 100).toString();
     return s === "-0" ? "0" : s;
   };
-  const X = (p: Pt) => f(p.x * scale);
-  const Y = (p: Pt) => f(H - p.y * scale);
+  const X = (p: Pt) => f((p.x - origin.x) * scale);
+  const Y = (p: Pt) => f(H - (p.y - origin.y) * scale);
 
   const out: string[] = [
     "%!PS-Adobe-3.0 EPSF-3.0",

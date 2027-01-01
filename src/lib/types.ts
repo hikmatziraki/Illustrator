@@ -43,6 +43,8 @@ export interface TraceResult {
   ms: number;
 }
 
+import type { Doc } from "./doc";
+
 export interface QueueItem {
   id: string;
   file: File;
@@ -59,6 +61,9 @@ export interface QueueItem {
   pathMeta?: PathMeta[][];
   /** Group id -> display name. */
   groupNames?: Record<string, string>;
+  /** Phase 1 document model: source of truth for layers/groups/artboards.
+   *  `result`/`pathMeta` are a derived view kept for rendering/compat. */
+  doc?: Doc;
   projectName: string;
 }
 

@@ -575,6 +575,14 @@ await clickButtonByText(/^8K/);
   await flipToggle("Transparent background (exports)");
   await sleep(500);
 
+  // Phase 1 persists trace settings across reloads (8K from the EPS check);
+  // explicitly pick 4K so the raster-size expectation is deterministic.
+  await clickButtonByText(/^Image Trace$/, true);
+  await sleep(250);
+  await clickButtonByText(/^4K/);
+  await sleep(700);
+  await clickButtonByText(/^Export$/, true);
+  await sleep(300);
   await clickButtonByText(/Download PNG/);
   const fPng = await waitDownload(".png", 30000);
   let pngOk = false, pngInfo = "no download";
