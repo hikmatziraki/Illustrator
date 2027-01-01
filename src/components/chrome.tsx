@@ -47,7 +47,7 @@ function Menu({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="relative" ref={ref}>
       <button
-        className="vs-touch px-2 sm:px-3 h-9 rounded-md hover:bg-[var(--panel-2)] text-[13px] sm:text-sm"
+        className="vs-touch px-1.5 sm:px-3 h-9 rounded-md hover:bg-[var(--panel-2)] text-[13px] sm:text-sm"
         onClick={() => setOpen((v) => !v)}
       >
         {label}
@@ -99,7 +99,7 @@ export function TopBar(p: TopBarProps) {
           aria-label={t.language}
           value={p.lang}
           onChange={(e) => p.setLang(e.target.value as Lang)}
-          className="vs-touch h-9 rounded-md vs-panel2 border vs-line px-1.5 sm:px-2 text-[13px] sm:text-sm bg-transparent max-w-[104px] sm:max-w-none"
+          className="vs-touch h-9 rounded-md vs-panel2 border vs-line px-1.5 sm:px-2 text-[13px] sm:text-sm bg-transparent w-[76px] sm:w-auto max-w-[104px] sm:max-w-none"
         >
           <option value="en">English</option>
           <option value="fa">دری (فارسی)</option>
