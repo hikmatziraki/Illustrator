@@ -1,0 +1,34 @@
+{
+  "name": "vector-studio",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Vector Studio — convert raster images into clean SVG and Illustrator-10-compatible EPS, entirely in the browser.",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "next lint",
+    "typecheck": "tsc --noEmit",
+    "test:engine": "tsx scripts/test-engine.mts",
+    "vendor:vtracer": "node scripts/fetch-vtracer.mjs"
+  },
+  "dependencies": {
+    "@mediapipe/selfie_segmentation": "^0.1.1675465747",
+    "@supabase/supabase-js": "^2.121.0",
+    "jszip": "^3.10.2",
+    "next": "^16.5.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "postcss": "^8.4.0",
+    "tailwindcss": "^4.3.5",
+    "tsx": "^4.23.18",
+    "typescript": "^5.9.0"
+  },
+  "license": "MIT"
+}
