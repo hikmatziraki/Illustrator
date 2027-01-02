@@ -12,7 +12,7 @@
  */
 import puppeteer from "puppeteer-core";
 import chromium from "@sparticuz/chromium";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { execSync } from "node:child_process";
 
 const BASE = process.env.BASE_URL || "http://localhost:3000/";
@@ -21,9 +21,14 @@ const DL = process.env.DOWNLOAD_DIR || "/tmp/vs-browser-downloads";
 mkdirSync(DL, { recursive: true });
 for (const f of readdirSync(DL)) { try { execSync(`rm -f "${DL}/${f}"`); } catch {} }
 const rows = [];
+const notTestedRows = [];
 function row(control, expected, pass, detail = "") {
   rows.push({ control, expected, pass, detail });
   console.log(`${pass ? "PASS" : "FAIL"}  ${control} — ${expected}${detail ? `  [${detail}]` : ""}`);
+}
+function notTested(control, expected, detail = "") {
+  notTestedRows.push({ control, expected, detail });
+  console.log(`NOT TESTED  ${control} — ${expected}${detail ? `  [${detail}]` : ""}`);
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -226,7 +231,7 @@ await page.goto(BASE, { waitUntil: "networkidle2", timeout: 60000 });
   const c = await sliderValue("Colors");
   row("Preset: Illustration", "Colors slider becomes 16", !!c && c.value === "16", JSON.stringify(c));
   await waitTraced("illustration retrace");
-  await clickButtonByText(/Logo \/ flat art/);
+  await clickButtonByText(/Logo and Icon/);
   await sleep(300);
   const t = await sliderValue("Threshold");
   row("Threshold slider (Logo preset)", "disabled", !!t && t.disabled === true, JSON.stringify(t));
@@ -236,7 +241,7 @@ await page.goto(BASE, { waitUntil: "networkidle2", timeout: 60000 });
   const c2 = await sliderValue("Colors");
   row("Preset: Silhouette", "Threshold enabled, Colors disabled", !!t2 && !t2.disabled && !!c2 && c2.disabled, `${JSON.stringify(t2)} ${JSON.stringify(c2)}`);
   await waitTraced("silhouette retrace");
-  await clickButtonByText(/Logo \/ flat art/);
+  await clickButtonByText(/Logo and Icon/);
   await waitTraced("back to logo");
 }
 // Sliders cause retrace
@@ -525,6 +530,11 @@ await clickButtonByText(/^8K/);
     if (sw) { sw.click(); return true; }
     return false;
   }, label);
+  const switchState = (label) => page.evaluate((label) => {
+    const sw = [...document.querySelectorAll('[role="switch"]')]
+      .find((x) => (x.parentElement?.textContent || "").includes(label));
+    return sw ? sw.getAttribute("aria-checked") : null;
+  }, label);
   const hasChecker = () => page.evaluate(() => !!document.querySelector('[fill="url(#vs-check)"]'));
   // True if any path in the SVG covers >=92% of the viewBox in both
   // dimensions and touches the top-left corner region (the background).
@@ -547,18 +557,24 @@ await clickButtonByText(/^8K/);
     return found;
   }, svgText);
 
-  // Worker bg-removal OFF so a real background layer exists in the result,
-  // then the export-transparency filter is what removes it.
-  await flipToggle("Remove background");
-  await waitTraced("step2 retrace with bg");
+  // Keep worker bg-removal OFF so a real background layer exists in the
+  // result; the export-transparency filter is the behavior under test.
+  // Set the state explicitly instead of blindly toggling a persisted setting.
+  if ((await switchState("Remove background")) === "true") {
+    await flipToggle("Remove background");
+    await waitTraced("step2 retrace with bg preserved");
+  }
+  await clickButtonByText(/^Export$/, true);
   await sleep(400);
+  if ((await switchState("Transparent background (exports)")) !== "true") {
+    await flipToggle("Transparent background (exports)");
+    await sleep(400);
+  }
 
   const checkerOn = await hasChecker();
   row("Checkerboard preview", "checkerboard behind subject when transparent export ON", checkerOn, checkerOn ? "" : "pattern rect missing");
   await page.screenshot({ path: `${DL}/../step2-checkerboard.png` });
 
-  await clickButtonByText(/^Export$/, true);
-  await sleep(400);
   await clickButtonByText(/Download SVG/);
   const fOn = await waitDownload(".svg", 20000);
   const svgOn = fOn ? readFileSync(`${DL}/${fOn}`, "utf8") : "";
@@ -656,7 +672,7 @@ await clickButtonByText(/^8K/);
       row("AI result transparency", "PNG corners transparent, subject opaque", cornerOk, info);
     }
   } else {
-    row("AI background removal (real)", "portrait fixture present", false, `missing ${PORTRAIT}`);
+    notTested("AI background removal (real)", "portrait fixture supplied", `missing ${PORTRAIT}; supply PORTRAIT to run`);
   }
 }
 
@@ -740,23 +756,25 @@ await clickButtonByText(/^8K/);
   // box select
   await page.keyboard.press("Escape");
   await sleep(300);
+  // A traced logo can have a full-canvas background path, leaving no empty
+  // point inside the artboard. Start in the workspace's right margin instead;
+  // the fallback must never land on the tool rail or another HTML control.
   const bStart = await page.evaluate(() => {
     const svg = [...document.querySelectorAll("svg")].find((s2) => { const v = s2.getAttribute("viewBox"); return v && parseFloat(v.split(" ")[2]) > 50; });
+    if (!svg) return null;
     const r = svg.getBoundingClientRect();
-    for (const [fx, fy] of [[0.1, 0.1], [0.2, 0.1], [0.3, 0.1], [0.1, 0.2], [0.2, 0.2], [0.5, 0.04]]) {
+    for (const [fx, fy] of [[0.97, 0.2], [0.97, 0.5], [0.97, 0.8], [0.95, 0.35], [0.95, 0.65]]) {
       const x = r.left + r.width * fx, y = r.top + r.height * fy;
       const el = document.elementFromPoint(x, y);
-      // Start in the upper-left canvas so the drag to 90%, 90% encloses paths.
-      // Do not start on a tool rail/header or on an existing vector path.
-      if (fx < 0.8 && fy < 0.8 && svg.contains(el) &&
-          !(el.tagName.toLowerCase() === "path" && el.hasAttribute("data-layer"))) return { x, y };
+      // A direct SVG rect is the workspace background. Paths, artboard labels,
+      // rulers, the tool rail, and selection controls must not receive the drag.
+      if (el && el.parentElement === svg && el.tagName.toLowerCase() === "rect") return { x, y };
     }
     return null;
   });
-  const bB = await svgFrac(0.9, 0.9);
-  await dragLine(bStart || (await svgFrac(0.05, 0.05)), bB);
+  if (bStart) await dragLine(bStart, await svgFrac(0.2, 0.8));
   const boxN = await selCount();
-  row("Box select", "drag rectangle selects enclosed paths (>=1)", boxN >= 1, `selected=${boxN}`);
+  row("Box select", "drag rectangle selects enclosed paths (>=1)", boxN >= 1, `selected=${boxN}${bStart ? "" : "; no empty canvas start"}`);
   // lasso select
   await page.keyboard.press("Escape");
   await sleep(300);
@@ -805,14 +823,21 @@ await clickButtonByText(/^8K/);
   const fGrp = await waitDownload(".svg", 20000);
   const svgGrp = fGrp ? readFileSync(`${DL}/${fGrp}`, "utf8") : "";
   row("Group paths (bar)", "exported SVG nests a named <g data-group>", svgGrp.includes("data-group="), fGrp || "no download");
-  // double-click enter group -> dimming; Escape exits; ungroup; delete key
-  const dimmed = () => page.evaluate(() => [...document.querySelectorAll("path[data-layer]")].some((p2) => p2.getAttribute("opacity") === "0.22"));
+  // Double-click enters the app's group-isolation view. It intentionally
+  // shows only the grouped paths rather than dimming non-group paths in place.
+  const isolationState = () => page.evaluate(() => ({
+    exit: [...document.querySelectorAll("button")].some((b) => (b.textContent || "").includes("Exit Isolation") && b.getClientRects().length),
+    paths: document.querySelectorAll("path[data-layer]").length,
+  }));
+  const pathsBeforeIsolation = await page.evaluate(() => document.querySelectorAll("path[data-layer]").length);
   if (gHit1) await page.mouse.click(gHit1.x, gHit1.y, { count: 2 });
   await sleep(500);
-  row("Double-click enter group", "non-group paths dim to 0.22 opacity", await dimmed(), "");
+  const isolated = await isolationState();
+  row("Double-click enter group", "isolates grouped paths and shows Exit Isolation", isolated.exit && isolated.paths >= 1 && isolated.paths < pathsBeforeIsolation, `paths=${isolated.paths}/${pathsBeforeIsolation} exit=${isolated.exit}`);
   await page.keyboard.press("Escape");
   await sleep(400);
-  row("Escape exits group", "dimming cleared", !(await dimmed()), "");
+  const exited = await isolationState();
+  row("Escape exits group", "isolation closes and all paths are restored", !exited.exit && exited.paths === pathsBeforeIsolation, `paths=${exited.paths}/${pathsBeforeIsolation} exit=${exited.exit}`);
   const uHit = await findHit("");
   if (uHit) await page.mouse.click(uHit.x, uHit.y);
   await sleep(300);
@@ -951,6 +976,13 @@ await clickButtonByText(/^8K/);
   // ---------- F. enclosed gap end-to-end ----------
   const GAPF = [232 / 600, 340 / 700], TORF = [300 / 600, 350 / 700];
   const sampleGapPng = async () => {
+    // Chrome may reuse the same download filename. Remove the previous PNG
+    // and its seen timestamp so this call cannot sample a stale export.
+    for (const f of readdirSync(DL)) {
+      if (!f.endsWith(".png")) continue;
+      rmSync(`${DL}/${f}`, { force: true });
+      seenDownloads.delete(f);
+    }
     await clickButtonByText(/Download PNG/);
     const f = await waitDownload(".png", 30000);
     if (!f) return null;
@@ -958,21 +990,23 @@ await clickButtonByText(/^8K/);
     return sampleImageAlphas(b64, [GAPF, TORF]);
   };
   await freshUpload(`${ROOT}public/samples/gap-silhouette.png`, "gap bw trace");
-  const preBwAnchors = ((await footerText()).match(/([\d,]+) anchors/) || [])[1];
-  await clickButtonByText(/Black & White/);
-  {
-    const t0 = Date.now();
-    let done = false;
-    while (Date.now() - t0 < 60000) {
-      const f = await footerText();
-      const a = (f.match(/([\d,]+) anchors/) || [])[1];
-      if (/Ready/.test(f) && a && a !== preBwAnchors) { done = true; break; }
-      await sleep(500);
-    }
-    if (!done) throw new Error("gap bw retrace settle timeout");
+  // A restored document may already use the silhouette preset. In that case
+  // clicking it is a no-op, so reset to a color preset before testing the
+  // actual B&W retrace. Wait for the worker, not for an anchor-count change.
+  const bwAlreadySelected = await page.evaluate(() => [...document.querySelectorAll("button")]
+    .some((b) => /Black & White/.test(b.textContent || "") && b.getAttribute("aria-pressed") === "true"));
+  if (bwAlreadySelected) {
+    await clickButtonByText(/Logo and Icon/);
+    await waitTraced("gap preset reset");
   }
+  await clickButtonByText(/Black & White/);
+  await waitTraced("gap bw retrace");
   await clickButtonByText(/^Export$/, true);
   await sleep(300);
+  if ((await switchState("Transparent background (exports)")) !== "true") {
+    await flipSwitch3("Transparent background (exports)");
+    await sleep(300);
+  }
   const gapBw = await sampleGapPng();
   row("Gap see-through (B&W PNG)", "enclosed gap alpha=0, torso opaque", !!gapBw && gapBw[0] < 10 && gapBw[1] > 245, gapBw ? `gap=${gapBw[0]} torso=${gapBw[1]}` : "no png");
   await clickButtonByText(/Download SVG/);
@@ -994,13 +1028,19 @@ await clickButtonByText(/^8K/);
     epsInfo = epsOk ? "single black fill, no white fill block" : "unexpected white/black fill";
   }
   row("Gap see-through (EPS)", "no white fill can paint the gap", epsOk, epsInfo);
-  // color trace punch
+  // color trace punch: Keep white shapes must be OFF for a punched hole.
   await clickButtonByText(/^Image Trace$/, true);
   await sleep(300);
-  await clickButtonByText(/Logo \/ flat art/);
+  await clickButtonByText(/Logo and Icon/);
   await waitTraced("gap color retrace");
+  if ((await switchState("Keep white shapes")) === "true") await flipSwitch3("Keep white shapes");
+  await waitTraced("gap keep-white-off retrace");
   await clickButtonByText(/^Export$/, true);
   await sleep(300);
+  if ((await switchState("Transparent background (exports)")) !== "true") {
+    await flipSwitch3("Transparent background (exports)");
+    await sleep(300);
+  }
   const gapCol = await sampleGapPng();
   row("Gap punched hole (color PNG)", "Logo-preset trace: gap alpha=0 (hole, not white)", !!gapCol && gapCol[0] < 10 && gapCol[1] > 245, gapCol ? `gap=${gapCol[0]} torso=${gapCol[1]}` : "no png");
   // keep-white option
@@ -1112,5 +1152,6 @@ const failed = rows.filter((r) => !r.pass);
 console.log("\n| Control | Expected | Result |");
 console.log("|---|---|---|");
 for (const r of rows) console.log(`| ${r.control} | ${r.expected} | ${r.pass ? "PASS" : "**FAIL**"} |`);
-console.log(`\n${rows.length - failed.length}/${rows.length} checks passed`);
+for (const r of notTestedRows) console.log(`| ${r.control} | ${r.expected} | NOT TESTED (${r.detail}) |`);
+console.log(`\n${rows.length - failed.length}/${rows.length} checks passed; ${notTestedRows.length} NOT TESTED`);
 process.exit(failed.length ? 1 : 0);
