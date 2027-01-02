@@ -15,7 +15,8 @@
     "test:phase3": "tsx scripts/test-phase3-appearance.mts",
     "test:typography": "tsx scripts/test-typography.mts",
     "test:redesign": "tsx scripts/test-redesign.mts",
-    "test:all": "npm run typecheck && npm run test:engine && npm run test:redesign && npm run test:phase1 && npm run test:phase2 && npm run test:phase3 && npm run test:typography",
+    "test:image": "tsx scripts/test-image-transform.mts",
+    "test:all": "npm run typecheck && npm run test:engine && npm run test:redesign && npm run test:image && npm run test:phase1 && npm run test:phase2 && npm run test:phase3 && npm run test:typography",
     "vendor:vtracer": "node scripts/fetch-vtracer.mjs"
   },
   "dependencies": {

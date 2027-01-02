@@ -86,7 +86,7 @@ function Toggle({ label, on, onChange }: { label: string; on: boolean; onChange:
 }
 
 export function TracePanel({ t, lang, settings, patch, hasImage, tracing, onCancel, onAiRemove, aiBusy, onSeparateAll,
-  onTrace, progress, result, doc, onPlacementMode, onPlacementChange, onRestoreBackground, backgroundRemoved }: {
+  onTrace, progress, result, doc, onPlacementMode, onPlacementChange, onPlacementReset, onEditCanvas, onRestoreBackground, backgroundRemoved }: {
   t: Dict; lang: "en" | "fa"; settings: TraceSettings;
   patch: (p: Partial<TraceSettings>) => void; hasImage: boolean;
   tracing: boolean; onCancel: () => void;
@@ -97,6 +97,8 @@ export function TracePanel({ t, lang, settings, patch, hasImage, tracing, onCanc
   doc?: import("../lib/doc").Doc | null;
   onPlacementMode?: (mode: "fit" | "fill" | "original") => void;
   onPlacementChange?: (patch: Partial<import("../lib/doc").SourceImagePlacement>) => void;
+  onPlacementReset?: () => void;
+  onEditCanvas?: () => void;
   onRestoreBackground?: () => void;
   backgroundRemoved?: boolean;
 }) {
@@ -104,6 +106,22 @@ export function TracePanel({ t, lang, settings, patch, hasImage, tracing, onCanc
   const source = doc?.sourceImage;
   const selectCls = "w-full h-10 rounded-lg border vs-line vs-panel2 px-2 bg-transparent text-sm outline-none focus:border-[var(--accent)]";
   const phaseLabel = ({ preprocess: "Image preparation", analyze: "Color analysis", trace: "Vector tracing", optimize: "Path optimization", parse: "SVG parsing" } as Record<string, string>)[progress?.phase ?? ""] ?? "Processing";
+  const crop = source?.crop ?? (source ? { x: 0, y: 0, width: source.sourceWidth, height: source.sourceHeight } : null);
+  const scaleImage = (percent: number) => {
+    if (!source || !crop || !onPlacementChange) return;
+    const width = crop.width * percent / 100, height = crop.height * percent / 100;
+    onPlacementChange({
+      width, height,
+      x: source.x + (source.width - width) / 2,
+      y: source.y + (source.height - height) / 2,
+    });
+  };
+  const centerImage = (axis: "x" | "y") => {
+    if (!source || !doc || !onPlacementChange) return;
+    const artboard = activeArtboard(doc);
+    if (axis === "x") onPlacementChange({ x: artboard.x + (artboard.w - source.width) / 2 });
+    else onPlacementChange({ y: artboard.y + (artboard.h - source.height) / 2 });
+  };
   return (
     <div className="p-4 space-y-4">
       {tracing && <div className="rounded-lg border vs-line vs-panel2 p-3" role="status" aria-live="polite" data-trace-progress>
@@ -124,7 +142,7 @@ export function TracePanel({ t, lang, settings, patch, hasImage, tracing, onCanc
             {PRESET_LABELS[id][lang]}
           </button>)}
         </div>
-        <p className="text-[11px] vs-dim mt-2 leading-snug">Fast Preview is only a lower-resolution preview; it never replaces the original image.</p>
+        <p className="text-[11px] vs-dim mt-2 leading-snug">Fast is only a lower-resolution preview; it never replaces the original image. Advanced settings stay collapsible.</p>
       </section>
 
       <section className="border-t vs-line pt-3 space-y-3">
@@ -163,8 +181,11 @@ export function TracePanel({ t, lang, settings, patch, hasImage, tracing, onCanc
           className="vs-touch w-full min-h-10 rounded-lg border vs-line vs-panel2 text-sm" onClick={onRestoreBackground}>Undo background removal</button>}
       </section>
 
-      {source && onPlacementMode && onPlacementChange && <section className="border-t vs-line pt-3 space-y-3">
-        <h3 className="text-sm font-semibold">Image placement</h3>
+      {source && crop && onPlacementMode && onPlacementChange && <section className="border-t vs-line pt-3 space-y-3" data-image-controls>
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold">Image transform</h3>
+          {onEditCanvas && <button type="button" className="vs-touch min-h-9 px-2 rounded-lg border vs-line vs-panel2 text-xs" onClick={onEditCanvas}>Edit on canvas</button>}
+        </div>
         <div className="grid grid-cols-3 gap-1">
           {(["fit", "fill", "original"] as const).map((mode) => <button key={mode}
             className={`vs-touch min-h-10 rounded-lg border px-1 text-[11px] ${source.mode === mode ? "vs-accent-soft border-[var(--accent)]" : "vs-panel2 vs-line"}`}
@@ -172,13 +193,42 @@ export function TracePanel({ t, lang, settings, patch, hasImage, tracing, onCanc
             {mode === "fit" ? "Fit inside" : mode === "fill" ? "Fill artboard" : "Original size"}
           </button>)}
         </div>
+        <label className="vs-checkbox"><input type="checkbox" aria-label="Lock image aspect ratio" checked={source.proportional !== false}
+          onChange={(e) => onPlacementChange({ proportional: e.target.checked })} /> Lock aspect ratio</label>
+        <div>
+          <div className="text-xs vs-dim mb-1">Scale to original size</div>
+          <div className="grid grid-cols-5 gap-1">
+            {[25, 50, 100, 150, 200].map((percent) => <button key={percent} type="button"
+              className="vs-touch min-h-10 rounded-lg border vs-line vs-panel2 text-xs" aria-label={`Scale image to ${percent}%`}
+              onClick={() => scaleImage(percent)}>{percent}%</button>)}
+          </div>
+        </div>
         <div className="grid grid-cols-2 gap-2">
           <NumField label="Image X" value={source.x} step={0.1} onCommit={(x) => onPlacementChange({ x })} />
           <NumField label="Image Y" value={source.y} step={0.1} onCommit={(y) => onPlacementChange({ y })} />
           <NumField label="Image width" value={source.width} min={0.1} step={0.1} onCommit={(width) => onPlacementChange({ width })} />
           <NumField label="Image height" value={source.height} min={0.1} step={0.1} onCommit={(height) => onPlacementChange({ height })} />
+          <NumField label="Image rotation (degrees)" value={source.rotation ?? 0} step={1} onCommit={(rotation) => onPlacementChange({ rotation })} />
+          <div className="text-xs vs-dim self-end pb-2 tabular-nums">Current: {Math.round(source.width)} × {Math.round(source.height)} px</div>
         </div>
-        <p className="text-[11px] vs-dim">Fit and Fill preserve aspect ratio. Original size uses the source pixel dimensions without stretching.</p>
+        <div className="grid grid-cols-2 gap-2">
+          <button type="button" className="vs-touch min-h-10 rounded-lg border vs-line vs-panel2 text-xs" onClick={() => centerImage("x")}>Center horizontally</button>
+          <button type="button" className="vs-touch min-h-10 rounded-lg border vs-line vs-panel2 text-xs" onClick={() => centerImage("y")}>Center vertically</button>
+        </div>
+        {onPlacementReset && <button type="button" className="vs-touch w-full min-h-10 rounded-lg border vs-line vs-panel2 text-xs" onClick={onPlacementReset}>Reset image transform</button>}
+        <details className="border-t vs-line pt-2">
+          <summary className="cursor-pointer text-xs font-semibold min-h-9">Crop source image</summary>
+          <div className="grid grid-cols-2 gap-2 pt-2">
+            <NumField label="Crop X" value={crop.x} min={0} max={source.sourceWidth - crop.width} onCommit={(x) => onPlacementChange({ crop: { ...crop, x } })} />
+            <NumField label="Crop Y" value={crop.y} min={0} max={source.sourceHeight - crop.height} onCommit={(y) => onPlacementChange({ crop: { ...crop, y } })} />
+            <NumField label="Crop width" value={crop.width} min={1} max={source.sourceWidth - crop.x} onCommit={(width) => onPlacementChange({ crop: { ...crop, width } })} />
+            <NumField label="Crop height" value={crop.height} min={1} max={source.sourceHeight - crop.y} onCommit={(height) => onPlacementChange({ crop: { ...crop, height } })} />
+          </div>
+          <p className="text-[11px] vs-dim mt-2 leading-snug">Crop uses native source pixels. Applying it re-traces only the selected region and keeps the original image data.</p>
+          <button type="button" className="vs-touch w-full min-h-10 mt-2 rounded-lg border vs-line vs-panel2 text-xs"
+            onClick={() => onPlacementChange({ crop: { x: 0, y: 0, width: source.sourceWidth, height: source.sourceHeight } })}>Reset crop</button>
+        </details>
+        <p className="text-[11px] vs-dim">Fit and Fill preserve aspect ratio. Artboard resizing never changes this image placement.</p>
       </section>}
 
       <section className="border-t vs-line pt-3 space-y-3">
@@ -284,14 +334,80 @@ export function LayersPanel({ t, layers, onToggle, onRename, onToggleLock, onReo
   );
 }
 
-export function ExportPanel({ t, canExport, onSvg, onEps, onPng, onZip, busy, transparent, onToggleTransparent, onZipParts, partsLabel, epsWarning }: {
+export interface ExportPanelOptions {
+  custom: boolean;
+  width: number;
+  height: number;
+  dpi: number;
+  bounds: "artboard" | "content";
+  lockAspect: boolean;
+}
+
+export function ExportPanel({ t, canExport, onSvg, onEps, onPng, onZip, busy, transparent, onToggleTransparent, onZipParts, partsLabel, epsWarning,
+  options, onOptionsChange, artboardWidth, artboardHeight }: {
   t: Dict; canExport: boolean; onSvg: () => void; onEps: () => void; onPng: () => void; onZip: () => void;
   busy: boolean; transparent: boolean; onToggleTransparent: (v: boolean) => void;
   onZipParts: () => void; partsLabel: string; epsWarning?: string;
+  options: ExportPanelOptions;
+  onOptionsChange: (options: ExportPanelOptions) => void;
+  artboardWidth: number;
+  artboardHeight: number;
 }) {
+  const lockAspect = options.lockAspect !== false;
+  const setLockAspect = (locked: boolean) => {
+    if (!locked || !options.custom || options.bounds === "content") {
+      // Content-bounds exports derive their ratio from the content in buildFor;
+      // this panel only receives artboard dimensions for the other mode.
+      onOptionsChange({ ...options, lockAspect: locked }); return;
+    }
+    // Match buildFor's width-first normalization immediately for artboard
+    // exports, so the fields and every exported format agree on re-locking.
+    if (options.width > 0) {
+      onOptionsChange({
+        ...options, lockAspect: true,
+        height: Math.max(1, Math.round(options.width * artboardHeight / Math.max(1, artboardWidth))),
+      });
+    } else if (options.height > 0) {
+      onOptionsChange({
+        ...options, lockAspect: true,
+        width: Math.max(1, Math.round(options.height * artboardWidth / Math.max(1, artboardHeight))),
+      });
+    } else onOptionsChange({ ...options, lockAspect: true });
+  };
   const btn = "vs-touch w-full min-h-11 rounded-lg font-medium text-sm flex items-center justify-center gap-2 disabled:opacity-40 disabled:pointer-events-none";
+  const setCustom = (custom: boolean) => onOptionsChange({
+    ...options, custom,
+    ...(custom ? { width: artboardWidth, height: artboardHeight } : {}),
+  });
+  const setWidth = (width: number) => onOptionsChange({
+    ...options, custom: true, width,
+    height: lockAspect ? Math.max(1, Math.round(width * artboardHeight / Math.max(1, artboardWidth))) : options.height || artboardHeight,
+  });
+  const setHeight = (height: number) => onOptionsChange({
+    ...options, custom: true, height,
+    width: lockAspect ? Math.max(1, Math.round(height * artboardWidth / Math.max(1, artboardHeight))) : options.width || artboardWidth,
+  });
   return (
     <div className="p-4 space-y-2.5">
+      <section className="border vs-line rounded-lg p-3 space-y-3" aria-label="Export options">
+        <label className="vs-checkbox"><input type="checkbox" aria-label="Custom output dimensions" checked={options.custom}
+          onChange={(e) => setCustom(e.target.checked)} /> Custom output dimensions</label>
+        {options.custom && <>
+          <div className="grid grid-cols-2 gap-2">
+            <NumField label="Output width (px)" value={options.width || artboardWidth} min={1} onCommit={setWidth} />
+            <NumField label="Output height (px)" value={options.height || artboardHeight} min={1} onCommit={setHeight} />
+          </div>
+          <label className="vs-checkbox"><input type="checkbox" aria-label="Lock export aspect ratio" checked={lockAspect}
+            onChange={(e) => setLockAspect(e.target.checked)} /> Lock aspect ratio</label>
+        </>}
+        <label className="block"><span className="text-xs vs-dim block mb-1">Export bounds</span>
+          <select className="w-full h-10 rounded-lg border vs-line vs-panel2 px-2 bg-transparent text-sm" aria-label="Export bounds"
+            value={options.bounds} onChange={(e) => onOptionsChange({ ...options, bounds: e.target.value as ExportPanelOptions["bounds"] })}>
+            <option value="artboard">Active artboard</option><option value="content">Vector content bounds</option>
+          </select></label>
+        <NumField label="PNG resolution (DPI)" value={options.dpi} min={1} max={2400} onCommit={(dpi) => onOptionsChange({ ...options, dpi })} />
+        <p className="text-[11px] vs-dim leading-snug">DPI sets PNG pixels for Native export when custom dimensions are off. 4K/8K use the selected long edge; SVG and EPS remain vector files.</p>
+      </section>
       <Toggle label={t.transparentBg} on={transparent} onChange={onToggleTransparent} />
       <button className={`${btn} vs-accent`} disabled={!canExport || busy} onClick={onSvg}>
         <IconDownload size={17} />{t.downloadSvg}
@@ -559,7 +675,7 @@ export function AlignPanel({ t, hasSelection, onAlign, onDistribute }: {
   );
 }
 
-export function ArtboardsPanel({ t, doc, onSetActive, onAddBlank, onAddPreset, onDuplicate, onDelete, onRename, onBackground }: {
+export function ArtboardsPanel({ t, doc, onSetActive, onAddBlank, onAddPreset, onDuplicate, onDelete, onRename, onBackground, onResizeActive }: {
   t: Dict; doc: Doc | null;
   onSetActive: (id: string) => void;
   onAddBlank: () => void;
@@ -568,6 +684,7 @@ export function ArtboardsPanel({ t, doc, onSetActive, onAddBlank, onAddPreset, o
   onDelete: (id: string) => void;
   onRename: (id: string, name: string) => void;
   onBackground?: (patch: import("../lib/doc").DocBackground) => void;
+  onResizeActive?: (patch: { w: number; h: number }) => void;
 }) {
   if (!doc) return <div className="p-4 text-sm vs-dim">{t.noResult}</div>;
   const presetLabel = (id: string) =>
@@ -602,6 +719,17 @@ export function ArtboardsPanel({ t, doc, onSetActive, onAddBlank, onAddPreset, o
           {t.addArtboard}
         </button>
       </div>
+      {onResizeActive && <div className="flex gap-2">
+        <select id="vs-ab-active-preset" className="h-11 flex-1 min-w-0 rounded-lg border vs-line vs-panel2 px-2 bg-transparent text-sm" aria-label="Active artboard preset">
+          {ARTBOARD_PRESETS.map((p) => <option key={p.id} value={p.id}>{presetLabel(p.id)}</option>)}
+        </select>
+        <button className="vs-touch h-11 px-3 rounded-lg border vs-line vs-panel2 text-sm font-medium flex-none"
+          onClick={() => {
+            const el = document.getElementById("vs-ab-active-preset") as HTMLSelectElement | null;
+            const preset = ARTBOARD_PRESETS.find((candidate) => candidate.id === el?.value);
+            if (preset) { const [w, h] = presetSizePx(preset); onResizeActive({ w, h }); }
+          }}>Resize active</button>
+      </div>}
       <button className="vs-touch w-full min-h-11 rounded-lg border vs-line vs-panel2 text-sm font-medium"
         onClick={onAddBlank}>
         + {t.addArtboard} (800 × 600)

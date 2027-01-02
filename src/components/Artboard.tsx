@@ -9,7 +9,11 @@ import {
   moveAnchorD, moveHandleD, nearestAnchor, nearestSegment, polygonD, rectD,
   splitSegmentD, starD, type Anchor,
 } from "../lib/path-edit";
-import { activeArtboard, docBounds, unitFactor, type Doc, type DrawStyle } from "../lib/doc";
+import { activeArtboard, docBounds, unitFactor, type Doc, type DrawStyle, type SourceImagePlacement } from "../lib/doc";
+import {
+  IMAGE_HANDLES, imageCenter, pointInImage, resizeImagePlacement, rotatedImageHandlePoints,
+  rotatePointAround, type ImageHandle,
+} from "../lib/image-transform";
 import { pathOnArtboard } from "../lib/scene";
 import { LogoMark, IconUpload } from "./icons";
 import type { Tool } from "./chrome";
@@ -56,6 +60,8 @@ interface Props {
   onGuideDelete?: (id: string) => void;
   onArtboardSelect?: (id: string) => void;
   onArtboardCreate?: (x: number, y: number, w: number, h: number) => void;
+  /** Commit one complete image transform after a canvas gesture. */
+  onImagePlacementCommit?: (placement: SourceImagePlacement) => void;
   /* Phase 2: drawing + direct anchor editing */
   onDrawPath: (d: string) => void;
   onReplacePath: (li: number, pi: number, d: string) => void;
@@ -69,7 +75,7 @@ interface Props {
 }
 
 const CAL = 18; // ruler thickness (px)
-type InteractionMode = "pan" | "wipe" | "box" | "lasso" | "knife" | "move" | "guideNew" | "guideMove" | "abNew" | "penDrag" | "pencil" | "shape" | "anchorDrag" | "handleDrag" | null;
+type InteractionMode = "pan" | "wipe" | "box" | "lasso" | "knife" | "move" | "guideNew" | "guideMove" | "abNew" | "penDrag" | "pencil" | "shape" | "anchorDrag" | "handleDrag" | "imageMove" | "imageResize" | "imageRotate" | null;
 
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 const positive = (value: number | undefined, fallback: number) => Number.isFinite(value) && value! > 0 ? value! : fallback;
@@ -132,15 +138,32 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
   const dragKeys = useRef<string[]>([]);
   const shiftAtDown = useRef(false);
   const [pickColor, setPickColor] = useState("#FF0000");
+  const [imagePreview, setImagePreview] = useState<SourceImagePlacement | null>(null);
+  const imageDrag = useRef<{
+    kind: "move" | "resize" | "rotate";
+    handle?: ImageHandle;
+    start: Pt;
+    original: SourceImagePlacement;
+    current: SourceImagePlacement;
+    moved: boolean;
+  } | null>(null);
 
   const result = p.item?.result;
   const iw = positive(result?.width ?? p.item?.width, 800);
   const ih = positive(result?.height ?? p.item?.height, 600);
   const sourcePlacement = p.doc?.sourceImage;
-  const imageX = sourcePlacement?.x ?? 0;
-  const imageY = sourcePlacement?.y ?? 0;
-  const imageW = positive(sourcePlacement?.width, iw);
-  const imageH = positive(sourcePlacement?.height, ih);
+  const activeImagePlacement = imagePreview ?? sourcePlacement;
+  const imageX = activeImagePlacement?.x ?? 0;
+  const imageY = activeImagePlacement?.y ?? 0;
+  const imageW = positive(activeImagePlacement?.width, iw);
+  const imageH = positive(activeImagePlacement?.height, ih);
+  const rasterSourceWidth = sourcePlacement?.sourceWidth ?? result?.sourceWidth ?? iw;
+  const rasterSourceHeight = sourcePlacement?.sourceHeight ?? result?.sourceHeight ?? ih;
+  const imageCrop = sourcePlacement?.crop ?? { x: 0, y: 0, width: rasterSourceWidth, height: rasterSourceHeight };
+  const imageRotation = activeImagePlacement?.rotation ?? 0;
+  const imageCenterPoint = activeImagePlacement ? imageCenter(activeImagePlacement) : { x: imageX + imageW / 2, y: imageY + imageH / 2 };
+  const imageTransform = imageRotation ? `rotate(${imageRotation} ${imageCenterPoint.x} ${imageCenterPoint.y})` : undefined;
+  const imageHandles = activeImagePlacement ? rotatedImageHandlePoints(activeImagePlacement) : null;
   const { cw, ch } = size;
   // ResizeObserver can briefly report a zero-sized container while a mobile
   // sheet opens. Keep the aspect ratio and fit viewport finite in that frame.
@@ -157,6 +180,9 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
   const cur = view && Number.isFinite(view.cx) && Number.isFinite(view.cy) && positive(view.vw, 0) > 0
     ? view : { cx: bcx, cy: bcy, vw: fitVw };
   const vh = cur.vw * vhRatio;
+  const imageRotateHandle = activeImagePlacement
+    ? rotatePointAround({ x: imageCenterPoint.x, y: imageY - 30 * (cur.vw / Math.max(1, cw)) }, imageCenterPoint, imageRotation)
+    : null;
   const zoomPct = clamp((fitVw / cur.vw) * 100, 5, 6400);
 
   const onZoomPct = p.onZoomPct;
@@ -237,7 +263,9 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
   const cancelDrafts = useCallback(() => {
     setPenAnchors(null); setPencilPts(null); setShapeCur(null);
     penDragRef.current = null; updateShapeStart(null);
-    if (mode.current === "penDrag" || mode.current === "pencil" || mode.current === "shape") setInteractionMode(null);
+    imageDrag.current = null; setImagePreview(null);
+    if (mode.current === "penDrag" || mode.current === "pencil" || mode.current === "shape"
+      || mode.current === "imageMove" || mode.current === "imageResize" || mode.current === "imageRotate") setInteractionMode(null);
   }, [setInteractionMode, updateShapeStart]);
 
   useImperativeHandle(ref, () => ({
@@ -359,8 +387,43 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
     if (pointers.current.size === 2) {
       const [a, b] = [...pointers.current.values()];
       pinch.current = { dist: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
+      imageDrag.current = null; setImagePreview(null);
       setInteractionMode(null);
       return;
+    }
+    // Image transform gestures are deliberately separate from vector path
+    // selection. The Image tool gives touch users a stable target even when
+    // a dense traced path sits above the raster preview.
+    if (effTool === "image" && activeImagePlacement && sourcePlacement) {
+      const sp = svgPoint(e);
+      const tolerance = 13 * (cur.vw / Math.max(1, cw));
+      const target = e.target as Element;
+      const handleAttribute = target.closest?.("[data-image-handle]")?.getAttribute("data-image-handle");
+      const rotateHit = imageRotateHandle && distPt(sp, imageRotateHandle) <= tolerance;
+      let handle: ImageHandle | undefined;
+      if (handleAttribute && IMAGE_HANDLES.some((candidate) => candidate === handleAttribute)) handle = handleAttribute as ImageHandle;
+      if (!handle && !rotateHit && imageHandles) {
+        for (let i = IMAGE_HANDLES.length - 1; i >= 0; i--) {
+          const candidate = IMAGE_HANDLES[i];
+          const point = imageHandles[candidate];
+          if (point && distPt(sp, point) <= tolerance) { handle = candidate; break; }
+        }
+      }
+      if (rotateHit || (!handle && target.closest?.("[data-image-rotate]"))) {
+        imageDrag.current = { kind: "rotate", start: sp, original: sourcePlacement, current: activeImagePlacement, moved: false };
+        setInteractionMode("imageRotate"); setDragging(true);
+        return;
+      }
+      if (handle) {
+        imageDrag.current = { kind: "resize", handle, start: sp, original: sourcePlacement, current: activeImagePlacement, moved: false };
+        setInteractionMode("imageResize"); setDragging(true);
+        return;
+      }
+      if (pointInImage(activeImagePlacement, sp) || target.closest?.("[data-image-hit]")) {
+        imageDrag.current = { kind: "move", start: sp, original: sourcePlacement, current: activeImagePlacement, moved: false };
+        setInteractionMode("imageMove"); setDragging(true);
+        return;
+      }
     }
     // Divider grab (before/after wipe)
     if (p.showOriginal && result) {
@@ -567,11 +630,53 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
       const [a, b] = [...pointers.current.values()];
       const dist = Math.hypot(a.x - b.x, a.y - b.y);
       const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
-      if (pinch.current.dist > 0) zoomAt(cur.vw * (pinch.current.dist / dist), mx, my);
+      const previous = pinch.current;
+      // The midpoint carries two-finger panning, while the distance carries
+      // pinch zoom. Keep the document point under the previous midpoint fixed
+      // as the fingers move, so panning and zooming compose without jumps.
+      const ratio = previous.dist > 0 && dist > 0 ? previous.dist / dist : 1;
+      setView((v) => {
+        const base = v && Number.isFinite(v.cx) && Number.isFinite(v.cy) && positive(v.vw, 0) > 0
+          ? v : { cx: bcx, cy: bcy, vw: fitVw };
+        const vw = clamp(base.vw * ratio, fitVw / 64, fitVw * 20);
+        const oldFx = previous.mx / Math.max(1, cw) - 0.5;
+        const oldFy = previous.my / Math.max(1, ch) - 0.5;
+        const fx = mx / Math.max(1, cw) - 0.5;
+        const fy = my / Math.max(1, ch) - 0.5;
+        return {
+          vw,
+          cx: base.cx + oldFx * base.vw - fx * vw,
+          cy: base.cy + oldFy * base.vw * vhRatio - fy * vw * vhRatio,
+        };
+      });
       pinch.current = { dist, mx, my };
       return;
     }
     pointers.current.set(e.pointerId, pt);
+    if ((mode.current === "imageMove" || mode.current === "imageResize" || mode.current === "imageRotate") && imageDrag.current) {
+      const drag = imageDrag.current;
+      const sp = svgPoint(e);
+      let next: SourceImagePlacement;
+      if (drag.kind === "move") {
+        next = { ...drag.original, x: drag.original.x + sp.x - drag.start.x, y: drag.original.y + sp.y - drag.start.y, mode: "custom" };
+      } else if (drag.kind === "resize" && drag.handle) {
+        const locked = drag.original.proportional ?? true;
+        next = resizeImagePlacement(drag.original, drag.handle, sp, e.altKey ? !locked : locked);
+      } else {
+        const center = imageCenter(drag.original);
+        const startAngle = Math.atan2(drag.start.y - center.y, drag.start.x - center.x);
+        const angle = Math.atan2(sp.y - center.y, sp.x - center.x);
+        let degrees = (drag.original.rotation ?? 0) + (angle - startAngle) * 180 / Math.PI;
+        if (e.shiftKey) degrees = Math.round(degrees / 15) * 15;
+        next = { ...drag.original, rotation: Math.round(degrees * 1000) / 1000, mode: "custom" };
+      }
+      const cropWidth = drag.original.crop?.width ?? drag.original.sourceWidth;
+      next.scale = next.width / cropWidth;
+      drag.current = next;
+      drag.moved = drag.moved || distPt(sp, drag.start) > 0.01;
+      setImagePreview(next);
+      return;
+    }
     if (mode.current === "wipe" && result) {
       const svgX = cur.cx - cur.vw / 2 + (pt.x / cw) * cur.vw;
       setWipe(clamp((svgX - imageX) / imageW, 0.02, 0.98));
@@ -747,6 +852,12 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
     pointers.current.delete(e.pointerId);
     if (pointers.current.size < 2) pinch.current = null;
     if (pointers.current.size === 0) {
+      if ((mode.current === "imageMove" || mode.current === "imageResize" || mode.current === "imageRotate") && imageDrag.current) {
+        const drag = imageDrag.current;
+        if (drag.moved) p.onImagePlacementCommit?.(drag.current);
+        imageDrag.current = null;
+        setImagePreview(null);
+      }
       if (mode.current === "move" && dragDelta && dragStart.current) {
         const { dx, dy, keys } = dragDelta;
         if (Math.abs(dx) + Math.abs(dy) > 0.5 && keys.length) {
@@ -809,6 +920,7 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
       setPencilPts(null); setShapeCur(null); setAnchorPreview(null); updateShapeStart(null); anchorDragRef.current = null;
       setGuidePreview(null); setAbRect(null); setSmart(null);
       guideDrag.current = null; dragBBox.current = null;
+      imageDrag.current = null; setImagePreview(null);
       dragStart.current = null; dragKeys.current = [];
       lastMoveRef.current = null;
     }
@@ -980,10 +1092,15 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
             </>
           )}
           {/* Real raster preview during tracing, and the before side of comparison. */}
-          {p.item.objectUrl && (p.showOriginal || p.item.status === "tracing" || !result) && (
-            <image href={p.item.objectUrl} x={imageX} y={imageY} width={imageW} height={imageH}
-              preserveAspectRatio="none" clipPath={p.showOriginal ? "url(#vs-wipe)" : undefined}
-              data-raster-preview="true" />
+          {p.item.objectUrl && (p.showOriginal || p.item.status === "tracing" || !result) && activeImagePlacement && (
+            <g transform={imageTransform} clipPath={p.showOriginal ? "url(#vs-wipe)" : undefined} data-image-hit="true">
+              <svg x={imageX} y={imageY} width={imageW} height={imageH}
+                viewBox={`${imageCrop.x} ${imageCrop.y} ${imageCrop.width} ${imageCrop.height}`}
+                preserveAspectRatio="none" overflow="hidden" data-raster-preview="true">
+                <image href={p.item.objectUrl} x={0} y={0} width={rasterSourceWidth} height={rasterSourceHeight}
+                  preserveAspectRatio="none" data-raster-source="true" />
+              </svg>
+            </g>
           )}
           {gridVisible && (
             <rect x={cur.cx - cur.vw / 2} y={cur.cy - vh / 2} width={cur.vw} height={vh}
@@ -1163,6 +1280,28 @@ const Artboard = forwardRef<ArtboardHandle, Props>(function Artboard(p, ref) {
               </g>
             );
           })()}
+          {effTool === "image" && activeImagePlacement && imageHandles && (
+            <g data-image-transform="true">
+              <rect x={imageX} y={imageY} width={imageW} height={imageH} fill="none" stroke="#2f7df6"
+                strokeWidth={Math.max(1, cur.vw * 0.001)} vectorEffect="non-scaling-stroke"
+                strokeDasharray="7 4" transform={imageTransform} style={{ pointerEvents: "none" }} />
+              {IMAGE_HANDLES.map((handle) => {
+                const point = imageHandles[handle];
+                const size = Math.max(8, 10 * (cur.vw / Math.max(1, cw)));
+                return <rect key={handle} x={point.x - size / 2} y={point.y - size / 2} width={size} height={size}
+                  fill="#fff" stroke="#2f7df6" strokeWidth={1.5} vectorEffect="non-scaling-stroke"
+                  data-image-handle={handle} aria-label={`Resize image ${handle}`}
+                  style={{ cursor: handle === "n" || handle === "s" ? "ns-resize" : handle === "e" || handle === "w" ? "ew-resize" : "nwse-resize" }} />;
+              })}
+              {imageRotateHandle && <>
+                <line x1={imageHandles.n.x} y1={imageHandles.n.y} x2={imageRotateHandle.x} y2={imageRotateHandle.y}
+                  stroke="#2f7df6" strokeWidth={1.5} vectorEffect="non-scaling-stroke" style={{ pointerEvents: "none" }} />
+                <circle cx={imageRotateHandle.x} cy={imageRotateHandle.y} r={Math.max(7, 9 * (cur.vw / Math.max(1, cw)))}
+                  fill="#fff" stroke="#2f7df6" strokeWidth={2} vectorEffect="non-scaling-stroke"
+                  data-image-rotate="true" aria-label="Rotate image" style={{ cursor: "grab" }} />
+              </>}
+            </g>
+          )}
           {p.showOriginal && result && (
             <g stroke="#2f7df6" strokeWidth={cur.vw * 0.0018}>
               <line x1={imageX + imageW * wipe} y1={imageY - imageH * 0.05} x2={imageX + imageW * wipe} y2={imageY + imageH * 1.05} />

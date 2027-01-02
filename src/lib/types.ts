@@ -204,6 +204,10 @@ export interface TracePlacement {
   scale?: number;
   width?: number;
   height?: number;
+  /** Optional clockwise rotation around the placed rectangle center. */
+  rotation?: number;
+  /** Native source-pixel crop; the worker scales it to its decoded buffer. */
+  crop?: { x: number; y: number; width: number; height: number };
 }
 export type WorkerIn =
   | {

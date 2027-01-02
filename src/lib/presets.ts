@@ -3,9 +3,9 @@ import type { BackgroundMode, CustomBackground, PresetId, TraceSettings } from "
 export const PRESET_ORDER: PresetId[] = ["preview", "balanced", "high", "maximum", "logo", "illustration", "photo", "silhouette"];
 
 export const PRESET_LABELS: Record<PresetId, { en: string; fa: string }> = {
-  preview: { en: "Fast Preview", fa: "پیش‌نمایش سریع" },
+  preview: { en: "Fast", fa: "سریع" },
   balanced: { en: "Balanced", fa: "متعادل" },
-  high: { en: "High Quality", fa: "کیفیت بالا" },
+  high: { en: "High Detail", fa: "جزئیات بالا" },
   maximum: { en: "Maximum Detail", fa: "حداکثر جزئیات" },
   logo: { en: "Logo and Icon", fa: "لوگو و آیکون" },
   illustration: { en: "Illustration", fa: "تصویرسازی" },

@@ -2,6 +2,7 @@ import type { ColorLayer, PathMeta, TextStyle, TraceResult } from "./types";
 import { normalizeTextStyle } from "./types";
 import { isValidPathData, normalizeColor, pathBBox } from "./svg";
 import { transformPathD } from "./path-edit";
+import { placementDeltaMatrix, normalizeImageCrop } from "./image-transform";
 
 /**
  * Vector Studio document model (Phase 1).
@@ -100,6 +101,12 @@ export interface SourceImagePlacement {
   height: number;
   scale: number;
   mode?: "fit" | "fill" | "original" | "custom";
+  /** Clockwise rotation in document coordinates, around the placed rectangle. */
+  rotation?: number;
+  /** Native source-pixel rectangle retained when the visible crop changes. */
+  crop?: { x: number; y: number; width: number; height: number };
+  /** Aspect ratio is locked unless explicitly set to false. */
+  proportional?: boolean;
 }
 
 export interface DocArtboard {
@@ -380,20 +387,27 @@ export const cloneDoc = (d: Doc): Doc => structuredClone(d);
 export function updateSourceImagePlacement(doc: Doc, next: SourceImagePlacement): Doc {
   const previous = doc.sourceImage;
   if (!previous || !(previous.width > 0) || !(previous.height > 0)) return doc;
-  if (![next.sourceWidth, next.sourceHeight, next.x, next.y, next.width, next.height, next.scale]
+  if (![next.sourceWidth, next.sourceHeight, next.x, next.y, next.width, next.height, next.scale, next.rotation ?? 0]
     .every((value) => typeof value === "number" && Number.isFinite(value))
     || next.sourceWidth <= 0 || next.sourceHeight <= 0 || next.width <= 0 || next.height <= 0 || next.scale <= 0) {
     throw new Error("Invalid source image placement.");
   }
+  if (next.proportional !== undefined && typeof next.proportional !== "boolean") throw new Error("Invalid source image aspect-ratio setting.");
+  const placement: SourceImagePlacement = {
+    ...next,
+    crop: normalizeImageCrop(next.crop, next.sourceWidth, next.sourceHeight),
+  };
   const out = cloneDoc(doc);
-  const sx = next.width / previous.width, sy = next.height / previous.height;
-  const matrix = { a: sx, b: 0, c: 0, d: sy, e: next.x - previous.x * sx, f: next.y - previous.y * sy };
+  // Transform the existing editable Bézier paths by the relative affine
+  // change. This preserves internal path structure and makes moves, scales,
+  // and rotations ordinary undoable document edits, not a second raster.
+  const matrix = placementDeltaMatrix(previous, placement);
   for (const layer of out.layers) for (const path of layer.paths) {
     if (!path.sourceImage) continue;
     path.d = transformPathD(path.d, matrix);
     path.originalD = undefined; path.transform = undefined; path.text = undefined;
   }
-  out.sourceImage = { ...next };
+  out.sourceImage = placement;
   return out;
 }
 
@@ -813,6 +827,21 @@ function assertValidDocumentShape(input: Record<string, unknown>): void {
       if (typeof value !== "number" || !Number.isFinite(value)) throw new Error(`Invalid source image ${key}.`);
     }
     if (source.mode !== undefined && !["fit", "fill", "original", "custom"].includes(source.mode as string)) throw new Error("Invalid source image placement mode.");
+    if (source.rotation !== undefined && (typeof source.rotation !== "number" || !Number.isFinite(source.rotation))) throw new Error("Invalid source image rotation.");
+    if (source.proportional !== undefined && typeof source.proportional !== "boolean") throw new Error("Invalid source image aspect-ratio setting.");
+    if (source.crop !== undefined) {
+      if (!isRecord(source.crop)) throw new Error("Invalid source image crop.");
+      for (const key of ["x", "y", "width", "height"]) {
+        const value = source.crop[key];
+        if (typeof value !== "number" || !Number.isFinite(value)) throw new Error("Invalid source image crop.");
+      }
+      if ((source.crop.width as number) <= 0 || (source.crop.height as number) <= 0
+        || (source.crop.x as number) < 0 || (source.crop.y as number) < 0
+        || (source.crop.x as number) + (source.crop.width as number) > (source.sourceWidth as number) + 1e-6
+        || (source.crop.y as number) + (source.crop.height as number) > (source.sourceHeight as number) + 1e-6) {
+        throw new Error("Invalid source image crop bounds.");
+      }
+    }
   }
   if (input.title !== undefined && typeof input.title !== "string") throw new Error("Invalid document title.");
   if (input.units !== undefined && !["px", "in", "mm", "cm", "pt"].includes(input.units as string)) throw new Error("Invalid units.");

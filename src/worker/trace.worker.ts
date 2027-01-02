@@ -7,7 +7,7 @@
 import { initVtracer, vectorize_rgba } from "../lib/vtracer/vtracer_wasm.mjs";
 import { normalizeTraceSettings, toVtracerOptions } from "../lib/presets";
 import {
-  applyBackgroundOperation, optimizeLayers, placeLayers, preprocessPixels, resizeForTrace,
+  applyBackgroundOperation, cropForTrace, optimizeLayers, placeLayers, preprocessPixels, resizeForTrace,
 } from "../lib/trace";
 import { parseSvgToLayers, layerPathCount, countAnchors, punchWhiteHoles } from "../lib/svg";
 import type { TracePhase, TraceSettings, WorkerIn, WorkerOut } from "../lib/types";
@@ -56,6 +56,12 @@ ctx.onmessage = async (ev: MessageEvent<TraceMsg | { type: "cancel"; id: string 
 
     let pixels: Uint8ClampedArray<ArrayBufferLike> = new Uint8ClampedArray(msg.rgba);
     let w = msg.width, h = msg.height;
+    // Crop a working copy first, so all subsequent noise reduction, color
+    // analysis, and tracing operate only on the requested source region.
+    if (msg.placement?.crop) {
+      const cropped = cropForTrace(pixels, w, h, sourceWidth, sourceHeight, msg.placement.crop);
+      pixels = cropped.pixels; w = cropped.width; h = cropped.height;
+    }
     // Never upscale a small source. Fast Preview and large images are capped;
     // the original File and native dimensions remain untouched in the document.
     const resized = resizeForTrace(pixels, w, h, settings.processingMaxDimension);

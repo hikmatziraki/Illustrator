@@ -8,7 +8,7 @@ import {
   LogoMark, IconSelect, IconDirect, IconHand, IconZoom, IconPen, IconPencil,
   IconRect, IconEllipse, IconPolygon, IconStar, IconLine, IconEraser, IconKnife,
   IconLasso, IconArtboard, IconCompare, IconOutline, IconFit, IconUndo, IconRedo,
-  IconX, IconUpload, IconPanels, IconChevronDown,
+  IconX, IconUpload, IconPanels, IconChevronDown, IconImage,
 } from "./icons";
 
 export type WorkspacePanel = "trace" | "layers" | "properties" | "color" | "gradient" | "stroke" | "appearance" | "typography" | "align" | "transform" | "artboards" | "history" | "export";
@@ -192,6 +192,7 @@ const primaryTools: { id: Tool; title: string; Icon: ToolIcon }[] = [
   { id: "rect", title: "Rectangle (M)", Icon: IconRect },
   { id: "hand", title: "Hand (H)", Icon: IconHand },
   { id: "zoom", title: "Zoom (Z)", Icon: IconZoom },
+  { id: "image", title: "Image transform (I)", Icon: IconImage },
 ];
 const additionalTools: { id: Tool; title: string; Icon: ToolIcon }[] = [
   { id: "pencil", title: "Pencil (N)", Icon: IconPencil }, { id: "eraser", title: "Magic eraser (Shift+E)", Icon: IconEraser },
@@ -199,6 +200,7 @@ const additionalTools: { id: Tool; title: string; Icon: ToolIcon }[] = [
   { id: "ellipse", title: "Ellipse (L)", Icon: IconEllipse }, { id: "polygon", title: "Polygon", Icon: IconPolygon },
   { id: "star", title: "Star", Icon: IconStar }, { id: "line", title: "Line (\\)", Icon: IconLine },
   { id: "artboard", title: "Artboard (Shift+O)", Icon: IconArtboard },
+  { id: "image", title: "Image transform (I)", Icon: IconImage },
 ];
 const toolGroups: { id: string; label: string; tools: { id: Tool; title: string; Icon: ToolIcon }[] }[] = [
   { id: "draw", label: "Draw and path tools", tools: [

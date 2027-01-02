@@ -307,6 +307,12 @@ export interface SvgMeta {
   pathMeta?: PathMeta[][];
   groupNames?: Record<string, string>;
   gradients?: DocGradient[];
+  /** Exact raster/vector viewport dimensions. When omitted, longSide keeps
+   * the existing aspect-preserving behavior. */
+  outputWidth?: number;
+  outputHeight?: number;
+  /** Allow independent output width/height to scale the viewBox non-uniformly. */
+  stretch?: boolean;
 }
 
 /** Per-path appearance attributes for SVG output (Phase 2 styles).
@@ -386,11 +392,17 @@ export function artboardBackgroundLayer(artboard: {
  *  named <g> elements (Illustrator keeps these as groups). */
 export function buildSvg(layers: ColorLayer[], width: number, height: number, longSide: number, meta?: SvgMeta): string {
   const scale = longSide > 0 ? longSide / Math.max(width, height) : 1;
-  const W = Math.max(1, Math.round(width * scale));
-  const H = Math.max(1, Math.round(height * scale));
+  const W = meta?.outputWidth && meta.outputWidth > 0
+    ? Math.max(1, Math.round(meta.outputWidth))
+    : Math.max(1, Math.round(width * scale));
+  const H = meta?.outputHeight && meta.outputHeight > 0
+    ? Math.max(1, Math.round(meta.outputHeight))
+    : Math.max(1, Math.round(height * scale));
+  const hasExplicitOutput = !!(meta?.outputWidth && meta.outputWidth > 0 || meta?.outputHeight && meta.outputHeight > 0);
+  const stretch = meta?.stretch ?? (hasExplicitOutput && Math.abs(W / width - H / height) > 1e-9);
   const parts: string[] = [
     `<?xml version="1.0" encoding="UTF-8"?>`,
-    `<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 ${fmt(width)} ${fmt(height)}" width="${W}" height="${H}">`,
+    `<svg xmlns="http://www.w3.org/2000/svg" version="1.1" viewBox="0 0 ${fmt(width)} ${fmt(height)}" width="${W}" height="${H}"${stretch ? ' preserveAspectRatio="none"' : ""}>`,
     ...gradientDefinitions(meta?.gradients),
   ];
   const inner: string[] = [];

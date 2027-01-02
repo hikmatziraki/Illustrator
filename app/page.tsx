@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import JSZip from "jszip";
 import { TopBar, StatusBar, Modal, type Tool, type PanelTab } from "../src/components/chrome";
 import Artboard, { type ArtboardHandle } from "../src/components/Artboard";
-import { TracePanel, LayersPanel, ExportPanel, QueueBar, PropertiesPanel, AlignPanel, ArtboardsPanel, HistoryPanel } from "../src/components/panels";
+import { TracePanel, LayersPanel, ExportPanel, QueueBar, PropertiesPanel, AlignPanel, ArtboardsPanel, HistoryPanel, type ExportPanelOptions } from "../src/components/panels";
 import { AppearancePanel } from "../src/components/appearance-panels";
 import { TypographyPanel } from "../src/components/typography-panel";
 import { DocumentSetupDialog, type DocumentSetupConfig } from "../src/components/document-setup";
@@ -55,6 +55,21 @@ function alignedMetaOf(item: QueueItem): PathMeta[][] {
 
 function sanitizeName(name: string): string {
   return name.replace(/\.[^.]+$/, "").replace(/[^\w\- ]+/g, "_").trim() || "artwork";
+}
+
+function layersBounds(layers: ColorLayer[]) {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const layer of layers) {
+    if (!layer.visible) continue;
+    for (const d of layer.paths) {
+      const box = pathBBox(d);
+      if (!box) continue;
+      minX = Math.min(minX, box.minX); minY = Math.min(minY, box.minY);
+      maxX = Math.max(maxX, box.maxX); maxY = Math.max(maxY, box.maxY);
+    }
+  }
+  return Number.isFinite(minX) && maxX > minX && maxY > minY
+    ? { x: minX, y: minY, w: maxX - minX, h: maxY - minY } : null;
 }
 
 function storageErrorText(error: unknown): string {
@@ -135,6 +150,9 @@ export default function StudioPage() {
   const [toast, setToast] = useState("");
   const [projectName, setProjectName] = useState("");
   const [exportTransparent, setExportTransparent] = useState(false);
+  const [exportOptions, setExportOptions] = useState<ExportPanelOptions>({
+    custom: false, width: 0, height: 0, dpi: 96, bounds: "artboard", lockAspect: true,
+  });
   const [aiBusy, setAiBusy] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const tRef = useRef(t);
@@ -194,11 +212,41 @@ export default function StudioPage() {
     settingsRef.current = settings;
   }, [activeId, items, settings]);
   const tracedSettingsRef = useRef(new Map<string, string>());
+  const [traceDirty, setTraceDirty] = useState<Set<string>>(new Set());
+  // Keep a synchronous mirror for export handlers. React state updates are
+  // asynchronous, so a keyboard shortcut or an async PNG/ZIP callback must not
+  // rely on the rendered `canExport` value to reject a stale trace.
+  const traceDirtyRef = useRef(new Set<string>());
+  const markTraceDirty = useCallback((id: string) => {
+    const previous = traceDirtyRef.current;
+    if (previous.has(id)) return;
+    const next = new Set(previous); next.add(id);
+    traceDirtyRef.current = next;
+    setTraceDirty(next);
+  }, []);
+  const clearTraceDirty = useCallback((id: string) => {
+    const previous = traceDirtyRef.current;
+    if (!previous.has(id)) return;
+    const next = new Set(previous); next.delete(id);
+    traceDirtyRef.current = next;
+    setTraceDirty(next);
+  }, []);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const active: QueueItem | undefined = items.find((i) => i.id === activeId) ?? items[items.length - 1];
   const tracing = active?.status === "tracing" || busy;
-  const canExport = !!active?.result;
+  const exportableItem = (item?: QueueItem): QueueItem | null => {
+    const current = item
+      ? itemsRef.current.find((candidate) => candidate.id === item.id)
+      : itemsRef.current.find((candidate) => candidate.id === activeIdRef.current) ?? itemsRef.current[itemsRef.current.length - 1];
+    if (!current || current.status !== "done" || !current.result || traceDirtyRef.current.has(current.id)) return null;
+    return current;
+  };
+  const canExport = active?.status === "done" && !!active.result && !traceDirty.has(active.id);
+  const exportResultIsCurrent = (item: QueueItem) => {
+    const current = exportableItem(item);
+    return !!current && current.result === item.result && current.doc === item.doc;
+  };
   const transparentExport = exportTransparent;
   const epsCompatibilityNotes: string[] = [];
   if ((active?.doc?.gradients?.length ?? 0) > 0) epsCompatibilityNotes.push("gradients are not preserved");
@@ -280,8 +328,9 @@ export default function StudioPage() {
   }), [selectedIds]);
 
   const recordHistory = (itemId: string, label: string, before: DocHistoryState, after: DocHistoryState, coalesceKey?: string) => {
-    history.record(itemId, label, before, after, coalesceKey);
+    const entry = history.record(itemId, label, before, after, coalesceKey);
     setHistTick((value) => value + 1);
+    return entry;
   };
 
   const applyHistoryState = (itemId: string, state: DocHistoryState) => {
@@ -441,6 +490,7 @@ export default function StudioPage() {
   }, []);
 
   const traceItem = useCallback(async (item: QueueItem, s: TraceSettings): Promise<QueueItem> => {
+    if (item.rgba || item.file?.size) markTraceDirty(item.id);
     const version = (traceVersionRef.current.get(item.id) ?? 0) + 1;
     traceVersionRef.current.set(item.id, version);
     tracePendingRef.current.set(item.id, JSON.stringify(s));
@@ -480,6 +530,7 @@ export default function StudioPage() {
     const sourceImage = item.doc?.sourceImage;
     const placement = sourceImage ? {
       x: sourceImage.x, y: sourceImage.y, width: sourceImage.width, height: sourceImage.height,
+      rotation: sourceImage.rotation ?? 0, crop: sourceImage.crop,
     } : undefined;
     const artboard = item.doc ? activeArtboard(item.doc) : undefined;
     const canvas = sourceImage && artboard ? { width: artboard.w, height: artboard.h } : undefined;
@@ -514,6 +565,7 @@ export default function StudioPage() {
       } else {
         updated = { ...item, status: "error", error: out.message, progress: undefined };
       }
+      if (out.type === "done") clearTraceDirty(item.id);
       if (out.type === "done" && item.id === activeIdRef.current) { setSelectedIds(new Set()); setActiveGroup(null); }
       updateItems((prev) => prev.map((i) => (i.id === item.id ? updated : i)));
       if (out.type === "error") showToast(out.message);
@@ -530,7 +582,7 @@ export default function StudioPage() {
     } finally {
       clearPending();
     }
-  }, [getWorker, showToast, updateItems]);
+  }, [getWorker, showToast, updateItems, markTraceDirty, clearTraceDirty]);
 
   const cancelTrace = useCallback((itemId?: string, preserveTracedSettings = false) => {
     const pendingEntries = [...pendingRef.current.entries()];
@@ -720,6 +772,7 @@ export default function StudioPage() {
     next = normalizeTraceSettings(next);
     if (JSON.stringify(next) === JSON.stringify(previous)) return;
     const item = active;
+    if (item && (item.rgba || item.file?.size)) markTraceDirty(item.id);
     if (item && (item.rgba || item.file)) {
       cancelTrace(item.id);
       traceSuppressedRef.current.delete(item.id);
@@ -746,6 +799,7 @@ export default function StudioPage() {
     // Track the requested key so that change gets a fresh trace instead of
     // being skipped merely because the old request is in flight.
     if (tracePendingRef.current.get(active.id) === key) return;
+    markTraceDirty(active.id);
     const timer = setTimeout(() => { void traceItem(active, settings); }, 650);
     return () => clearTimeout(timer);
     // The refs are explicit invalidation signals for the mutable trace state.
@@ -756,13 +810,47 @@ export default function StudioPage() {
   const buildFor = (item: QueueItem, abOverride?: DocArtboard) => {
     if (!item.result) return null;
     const doc = item.doc;
-    const ab = abOverride ?? (doc ? activeArtboard(doc) : null);
+    const sourceAb = abOverride ?? (doc ? activeArtboard(doc) : null);
     const view = doc
-      ? viewForArtboard(doc, ab?.id)
+      ? viewForArtboard(doc, sourceAb?.id)
       : { layers: item.result.layers, pathMeta: alignedMetaOf(item), groupNames: item.groupNames ?? {}, ids: [] };
+    let ab = sourceAb;
+    if (exportOptions.bounds === "content") {
+      const content = layersBounds(view.layers);
+      if (content) ab = { ...(sourceAb ?? { id: "content", name: "Content" }), ...content };
+    }
     const W = ab ? Math.max(1, Math.round(ab.w)) : item.result.width;
     const H = ab ? Math.max(1, Math.round(ab.h)) : item.result.height;
-    const longSide = artboardLongSide(settingsRef.current, W, H);
+    let outputW = exportOptions.custom && exportOptions.width > 0 ? exportOptions.width : 0;
+    let outputH = exportOptions.custom && exportOptions.height > 0 ? exportOptions.height : 0;
+    const lockAspect = exportOptions.lockAspect !== false;
+    if (exportOptions.custom) {
+      if (lockAspect) {
+        // Width drives height when the aspect lock is enabled. This also
+        // normalizes an old/saved pair that no longer matches the artboard.
+        const scale = outputW > 0 ? outputW / W : outputH > 0 ? outputH / H : 1;
+        outputW = Math.max(1, Math.round(W * scale));
+        outputH = Math.max(1, Math.round(H * scale));
+      } else {
+        // An unlocked export is deliberately independent: do not silently
+        // restore the artboard ratio in the file builders.
+        outputW = outputW > 0 ? outputW : W;
+        outputH = outputH > 0 ? outputH : H;
+      }
+    }
+    const longSide = exportOptions.custom ? Math.max(outputW, outputH) : artboardLongSide(settingsRef.current, W, H);
+    // Preserve the existing Native/4K/8K export-long-edge contract. DPI is
+    // an additional raster resolution control for Native output; 4K/8K are
+    // explicit pixel targets and must not be silently reduced to 96 DPI.
+    const rasterScale = exportOptions.custom ? 1
+      : settingsRef.current.artboard === "native"
+        ? exportOptions.dpi / 96
+        : longSide / Math.max(W, H);
+    const pngWidth = exportOptions.custom ? outputW : Math.max(1, Math.round(W * rasterScale));
+    const pngHeight = exportOptions.custom ? outputH : Math.max(1, Math.round(H * rasterScale));
+    const outputMeta = exportOptions.custom
+      ? { outputWidth: outputW, outputHeight: outputH, stretch: !lockAspect }
+      : {};
     let layers = ab && (ab.x || ab.y)
       ? view.layers.map((layer) => ({ ...layer, paths: layer.paths.map((d) => translatePathD(d, -ab.x, -ab.y)) }))
       : view.layers;
@@ -777,7 +865,7 @@ export default function StudioPage() {
       layers = pairs.map((pair) => pair.layer);
       pmeta = pairs.map((pair) => pair.meta);
     }
-    if (ab) {
+    if (ab && sourceAb && exportOptions.bounds === "artboard") {
       const background = artboardBackgroundLayer({ ...ab, x: 0, y: 0 });
       if (background) {
         layers = [background, ...layers];
@@ -785,8 +873,9 @@ export default function StudioPage() {
       }
     }
     return {
-      svg: buildSvg(layers, W, H, longSide, { pathMeta: pmeta, groupNames: view.groupNames, gradients: doc?.gradients }),
-      eps: buildEps(layers, W, H, longSide, item.projectName, { x: 0, y: 0 }, { pathMeta: pmeta }),
+      svg: buildSvg(layers, W, H, longSide, { pathMeta: pmeta, groupNames: view.groupNames, gradients: doc?.gradients, ...outputMeta }),
+      eps: buildEps(layers, W, H, longSide, item.projectName, { x: 0, y: 0 }, { pathMeta: pmeta, ...outputMeta }),
+      pngWidth, pngHeight,
       base: sanitizeName(item.projectName || item.name),
     };
   };
@@ -798,12 +887,45 @@ export default function StudioPage() {
     setTimeout(() => URL.revokeObjectURL(url), 4000);
   };
 
-  const exportSvg = () => { if (active) { const b = buildFor(active); if (b) download(`${b.base}.svg`, new Blob([b.svg], { type: "image/svg+xml" })); } };
-  const exportEps = () => { if (active) { const b = buildFor(active); if (b) download(`${b.base}.eps`, new Blob([b.eps], { type: "application/postscript" })); } };
+  const exportSvg = () => {
+    const item = exportableItem();
+    if (!item) return;
+    const b = buildFor(item);
+    if (b) download(`${b.base}.svg`, new Blob([b.svg], { type: "image/svg+xml" }));
+  };
+  const exportEps = () => {
+    const item = exportableItem();
+    if (!item) return;
+    const b = buildFor(item);
+    if (b) download(`${b.base}.eps`, new Blob([b.eps], { type: "application/postscript" }));
+  };
+  /** Rasterize the actual exported SVG, not the editor preview. */
+  async function rasterizeSvg(svg: string, width: number, height: number): Promise<Blob> {
+    const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+    try {
+      const img = new Image();
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error("SVG rasterize failed"));
+        img.src = url;
+      });
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(width));
+      canvas.height = Math.max(1, Math.round(height));
+      const context = canvas.getContext("2d");
+      if (!context) throw new Error("Canvas 2D unavailable");
+      context.drawImage(img, 0, 0, canvas.width, canvas.height);
+      return await new Promise<Blob>((resolve, reject) => canvas.toBlob(
+        (blob) => blob ? resolve(blob) : reject(new Error("PNG encoding failed")), "image/png"));
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
   /** Each part (selected path, or every path) as its own SVG+EPS in a ZIP. */
   const exportPartsZip = async () => {
-    const item = active;
-    if (!item?.result || !item.doc) return;
+    const item = exportableItem();
+    if (!item?.doc) return;
     const doc = item.doc;
     const ab = activeArtboard(doc);
     const view = viewForArtboard(doc, ab.id);
@@ -832,35 +954,45 @@ export default function StudioPage() {
       folder?.file(`${name}.eps`, buildEps([one], W, H, longSide, name, { x: 0, y: 0 }, { pathMeta: pmeta }));
     });
     const blob = await zip.generateAsync({ type: "blob" });
+    if (!exportResultIsCurrent(item)) return;
     download(`${base}-parts.zip`, blob);
   };
 
   const exportPng = async () => {
-    if (!active) return;
-    const b = buildFor(active);
+    const item = exportableItem();
+    if (!item) return;
+    const b = buildFor(item);
     if (!b) return;
     try {
-      const url = URL.createObjectURL(new Blob([b.svg], { type: "image/svg+xml" }));
-      const img = new Image();
-      await new Promise<void>((res, rej) => { img.onload = () => res(); img.onerror = () => rej(new Error("SVG rasterize failed")); img.src = url; });
-      const W = img.naturalWidth || img.width, H = img.naturalHeight || img.height;
-      const canvas = document.createElement("canvas");
-      canvas.width = W; canvas.height = H;
-      canvas.getContext("2d")!.drawImage(img, 0, 0, W, H);
-      URL.revokeObjectURL(url);
-      await new Promise<void>((res) => canvas.toBlob((blob) => { if (blob) download(`${b.base}.png`, blob); res(); }, "image/png"));
+      const blob = await rasterizeSvg(b.svg, b.pngWidth, b.pngHeight);
+      if (!exportResultIsCurrent(item)) return;
+      download(`${b.base}.png`, blob);
     } catch (err) { showToast(err instanceof Error ? err.message : String(err)); }
   };
 
   const exportZip = async () => {
-    if (!items.length) return;
+    const batchItems = itemsRef.current.slice();
+    if (!batchItems.length) return;
+    // A done item can still have an old result while a retrace is debounced or
+    // running. Never put that result in a batch archive; queued idle items are
+    // still traced below as before.
+    if (batchItems.some((item) => item.status === "tracing" || traceDirtyRef.current.has(item.id))) {
+      showToast("Wait for tracing to finish before exporting.");
+      return;
+    }
     setBusy(true);
     try {
       const zip = new JSZip();
       const used = new Set<string>();
-      for (const item of items) {
-        const doneItem = item.result ? item : await traceItem(item, settingsRef.current);
-        const b = buildFor(doneItem);
+      const exportedItems: QueueItem[] = [];
+      for (const item of batchItems) {
+        let doneItem = exportableItem(item);
+        if (!doneItem) doneItem = await traceItem(item, settingsRef.current);
+        const current = exportableItem(doneItem);
+        if (!current || current.result !== doneItem.result || current.doc !== doneItem.doc) {
+          throw new Error(`Conversion did not complete for ${item.name}`);
+        }
+        const b = buildFor(current);
         if (!b) continue;
         let base = b.base, n = 2;
         while (used.has(base)) base = `${b.base}-${n++}`;
@@ -868,9 +1000,18 @@ export default function StudioPage() {
         const folder = zip.folder(base);
         folder?.file(`${base}.svg`, b.svg);
         folder?.file(`${base}.eps`, b.eps);
+        const png = await rasterizeSvg(b.svg, b.pngWidth, b.pngHeight);
+        if (!exportResultIsCurrent(current)) {
+          throw new Error("Trace changed while preparing the ZIP. Please try again.");
+        }
+        folder?.file(`${base}.png`, png);
         folder?.file("settings.json", JSON.stringify(settingsRef.current, null, 2));
+        exportedItems.push(current);
       }
       const blob = await zip.generateAsync({ type: "blob" });
+      if (!exportedItems.every(exportResultIsCurrent)) {
+        throw new Error("Trace changed while preparing the ZIP. Please try again.");
+      }
       download("vector-studio-batch.zip", blob);
       showToast("ZIP ready ✓");
     } catch (err) {
@@ -937,40 +1078,94 @@ export default function StudioPage() {
     cancelTrace(itemId, true);
   };
 
-  const commitDocForItem = (item: QueueItem, newDoc: Doc, label: string, sel?: Set<string>, coalesceKey?: string) => {
+  const commitDocForItem = (item: QueueItem, newDoc: Doc, label: string, sel?: Set<string>, coalesceKey?: string, invalidate = true) => {
     if (!item.doc || newDoc === item.doc) return;
-    invalidateTraceForEdit(item.id);
+    if (invalidate) invalidateTraceForEdit(item.id);
     const isActive = item.id === activeIdRef.current;
     const currentSelection = isActive ? selectedIds : new Set<string>();
     const nextSelection = new Set([...(sel ?? currentSelection)].filter((id) => newDoc.layers.some((layer) => layer.paths.some((path) => path.id === id))));
     const before = historyState(item, item.doc, currentSelection);
     const after = historyState(item, newDoc, nextSelection);
     // Isolated edits form one transaction when the group is folded back.
-    if (!isoRef.current) recordHistory(item.id, label, before, after, coalesceKey);
+    const entry = !isoRef.current ? recordHistory(item.id, label, before, after, coalesceKey) : undefined;
     updateItems((prev) => prev.map((i) => (i.id === item.id ? withDoc(i, newDoc) : i)));
     if (isActive) setSelectedIds(nextSelection);
+    return entry;
   };
 
-  const commitDoc = (newDoc: Doc, label: string, sel?: Set<string>, coalesceKey?: string) => {
-    if (active) commitDocForItem(active, newDoc, label, sel, coalesceKey);
+  const commitDoc = (newDoc: Doc, label: string, sel?: Set<string>, coalesceKey?: string, invalidate = true) => {
+    if (active) return commitDocForItem(active, newDoc, label, sel, coalesceKey, invalidate);
+    return undefined;
+  };
+
+  const commitImagePlacement = (next: SourceImagePlacement) => {
+    const item = active;
+    const doc = item?.doc;
+    const current = doc?.sourceImage;
+    if (!item || !doc || !current) return;
+    try {
+      const updatedDoc = updateSourceImagePlacement(doc, next);
+      const oldCrop = current.crop ?? { x: 0, y: 0, width: current.sourceWidth, height: current.sourceHeight };
+      const newCrop = updatedDoc.sourceImage?.crop ?? oldCrop;
+      const cropChanged = ["x", "y", "width", "height"].some((key) =>
+        Math.abs(oldCrop[key as keyof typeof oldCrop] - newCrop[key as keyof typeof newCrop]) > 1e-6);
+      const entry = commitDoc(updatedDoc, cropChanged ? "Image crop" : "Image transform");
+      if (!cropChanged || !entry) return;
+      // Cropping changes which source pixels are traced. Run the worker with
+      // the already committed placement, then complete the history entry with
+      // the actual final paths rather than an intermediate affine preview.
+      const latest = itemsRef.current.find((candidate) => candidate.id === item.id);
+      if (!latest?.doc) return;
+      void traceItem({ ...latest, doc: updatedDoc }, settingsRef.current).then((traced) => {
+        if (traced.id === item.id && traced.status === "done" && traced.doc) {
+          history.updateAfter(item.id, entry.id, historyState(traced, traced.doc, new Set()));
+          setHistTick((value) => value + 1);
+        }
+      });
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : String(error));
+    }
   };
 
   const setImagePlacementMode = (mode: "fit" | "fill" | "original") => {
     const doc = active?.doc;
-    if (!doc?.sourceImage) return;
-    const placement = computeImagePlacement(doc.sourceImage.sourceWidth, doc.sourceImage.sourceHeight, activeArtboard(doc), mode);
-    commitDoc(updateSourceImagePlacement(doc, placement), `Image placement: ${mode}`);
+    const current = doc?.sourceImage;
+    if (!doc || !current) return;
+    const crop = current.crop ?? { x: 0, y: 0, width: current.sourceWidth, height: current.sourceHeight };
+    const placement = computeImagePlacement(crop.width, crop.height, activeArtboard(doc), mode);
+    commitImagePlacement({
+      ...current, ...placement,
+      sourceWidth: current.sourceWidth, sourceHeight: current.sourceHeight,
+      crop, rotation: 0, scale: placement.width / crop.width, proportional: true, mode,
+    });
   };
+
+  const resetImagePlacement = () => {
+    const doc = active?.doc;
+    const current = doc?.sourceImage;
+    if (!doc || !current) return;
+    const placement = computeImagePlacement(current.sourceWidth, current.sourceHeight, activeArtboard(doc), "fit");
+    commitImagePlacement({
+      ...current, ...placement, crop: { x: 0, y: 0, width: current.sourceWidth, height: current.sourceHeight },
+      rotation: 0, proportional: true, mode: "fit",
+    });
+  };
+
   const updateImagePlacement = (patch: Partial<SourceImagePlacement>) => {
     const doc = active?.doc;
     const current = doc?.sourceImage;
     if (!doc || !current) return;
-    const next: SourceImagePlacement = { ...current, ...patch, mode: "custom" };
-    if (patch.width !== undefined && patch.height === undefined) next.height = next.width * current.sourceHeight / current.sourceWidth;
-    if (patch.height !== undefined && patch.width === undefined) next.width = next.height * current.sourceWidth / current.sourceHeight;
+    const crop = patch.crop ?? current.crop ?? { x: 0, y: 0, width: current.sourceWidth, height: current.sourceHeight };
+    const proportional = patch.proportional ?? current.proportional ?? true;
+    const next: SourceImagePlacement = { ...current, ...patch, crop, proportional, mode: "custom" };
+    const cropRatio = crop.height / crop.width;
+    // Width is the driving dimension when both fields are supplied while the
+    // lock is on. With the lock off, width and height remain independent.
+    if (patch.width !== undefined && proportional) next.height = next.width * cropRatio;
+    else if (patch.height !== undefined && proportional) next.width = next.height / cropRatio;
     if (!(next.width > 0) || !(next.height > 0)) return;
-    next.scale = next.width / next.sourceWidth;
-    commitDoc(updateSourceImagePlacement(doc, next), "Image placement");
+    next.scale = next.width / crop.width;
+    commitImagePlacement(next);
   };
 
   const selGuardId = (doc: Doc, id: string): boolean => {
@@ -1617,7 +1812,7 @@ export default function StudioPage() {
 
   const [printSvg, setPrintSvg] = useState<string | null>(null);
   const printDoc = () => {
-    const item = itemsRef.current.find((i) => i.id === activeIdRef.current) ?? itemsRef.current[itemsRef.current.length - 1];
+    const item = exportableItem();
     if (!item) return;
     const b = buildFor(item);
     if (!b) return;
@@ -1730,8 +1925,23 @@ export default function StudioPage() {
   };
   const deleteArtboardById = (id: string) => { const doc = active?.doc; if (doc) commitDoc(deleteArtboard(doc, id), t.deleteArtboard); };
   const renameArtboard = (id: string, name: string) => mutateDocQuiet((d) => { const a = d.artboards.find((x) => x.id === id); if (a) a.name = name; });
-  const updateActiveArtboard = (patch: { name?: string; x?: number; y?: number; w?: number; h?: number }) =>
-    mutateDocQuiet((d) => { const a = d.artboards.find((x) => x.id === d.activeArtboardId); if (a) Object.assign(a, patch); });
+  const updateActiveArtboard = (patch: { name?: string; x?: number; y?: number; w?: number; h?: number }) => {
+    const item = active;
+    const doc = item?.doc;
+    if (!item || !doc) return;
+    const artboard = doc.artboards.find((candidate) => candidate.id === doc.activeArtboardId);
+    if (!artboard) return;
+    if ((patch.w !== undefined && (!(patch.w > 0) || !Number.isFinite(patch.w)))
+      || (patch.h !== undefined && (!(patch.h > 0) || !Number.isFinite(patch.h)))) return;
+    const next = cloneDoc(doc);
+    const target = next.artboards.find((candidate) => candidate.id === next.activeArtboardId);
+    if (!target) return;
+    Object.assign(target, patch);
+    // Document dimensions describe the active sheet only. They are not a
+    // scale factor for the placed raster or its editable vector paths.
+    next.width = target.w; next.height = target.h;
+    commitDoc(next, "Artboard size", undefined, `artboard:${item.id}:${target.id}`, false);
+  };
 
   const createArtboardRect = (x: number, y: number, w: number, h: number) => {
     const doc = active?.doc; if (!doc) return;
@@ -1838,6 +2048,7 @@ export default function StudioPage() {
       else if (e.key.toLowerCase() === "a") changeTool("direct");
       else if (e.key.toLowerCase() === "h") changeTool("hand");
       else if (e.key.toLowerCase() === "z") changeTool("zoom");
+      else if (e.key.toLowerCase() === "i") changeTool("image");
       else if (e.key.toLowerCase() === "p") changeTool("pen");
       else if (e.key.toLowerCase() === "n") changeTool("pencil");
       else if (e.key.toLowerCase() === "m") changeTool("rect");
@@ -2038,6 +2249,7 @@ export default function StudioPage() {
             doc={active?.doc ?? null}
             onGuideCreate={createGuide} onGuideMove={moveGuideById} onGuideDelete={deleteGuideById}
             onArtboardSelect={setActiveArtboardId} onArtboardCreate={createArtboardRect}
+            onImagePlacementCommit={commitImagePlacement}
           />
           <ToolRail t={t} tool={tool} setTool={changeTool} compare={compare || compareHold}
             toggleCompare={() => setCompare((v) => !v)}
@@ -2085,6 +2297,7 @@ export default function StudioPage() {
                     onAiRemove={runAiRemove} aiBusy={aiBusy} onSeparateAll={() => separatePaths(null)}
                     onTrace={() => active && void traceItem(active, settings)} progress={active?.progress} result={active?.result} doc={active?.doc}
                     onPlacementMode={setImagePlacementMode} onPlacementChange={updateImagePlacement}
+                    onPlacementReset={resetImagePlacement} onEditCanvas={() => changeTool("image")}
                     onRestoreBackground={() => {
                       if (!active?.originalRgba || !active.rgba) return;
                       const restoredSettings = normalizeTraceSettings({
@@ -2127,7 +2340,7 @@ export default function StudioPage() {
                   <ArtboardsPanel t={t} doc={active?.doc ?? null}
                     onSetActive={setActiveArtboardId} onAddBlank={addBlankArtboard} onAddPreset={addArtboardPreset}
                     onDuplicate={duplicateArtboardById} onDelete={deleteArtboardById} onRename={renameArtboard}
-                    onBackground={setActiveArtboardBackground} />
+                    onBackground={setActiveArtboardBackground} onResizeActive={updateActiveArtboard} />
                 )}
                 {panelTab === "history" && (
                   <HistoryPanel t={t} entries={historyEntries} onJump={jumpHistory}
@@ -2143,6 +2356,9 @@ export default function StudioPage() {
                     </div>
                     <ExportPanel t={t} canExport={canExport} onSvg={exportSvg} onEps={exportEps} onPng={exportPng} onZip={exportZip}
                       busy={busy} transparent={transparentExport} onToggleTransparent={setExportTransparent}
+                      options={exportOptions} onOptionsChange={setExportOptions}
+                      artboardWidth={active?.doc ? activeArtboard(active.doc).w : active?.result?.width ?? 1}
+                      artboardHeight={active?.doc ? activeArtboard(active.doc).h : active?.result?.height ?? 1}
                       onZipParts={exportPartsZip} partsLabel={selectedIds.size ? t.exportSelectionParts : t.exportParts} epsWarning={epsWarning} />
                   </>
                 )}

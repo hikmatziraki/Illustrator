@@ -287,7 +287,7 @@ export function TopBar(p: TopBarProps) {
 }
 
 /* ------------------------------------------------ Toolbar ------------------------------------------------ */
-export type Tool = "select" | "direct" | "hand" | "zoom" | "pen" | "pencil" | "rect" | "ellipse"
+export type Tool = "select" | "direct" | "hand" | "zoom" | "image" | "pen" | "pencil" | "rect" | "ellipse"
   | "polygon" | "star" | "line" | "eraser" | "knife" | "lasso" | "artboard";
 interface ToolbarProps {
   t: Dict;
@@ -316,6 +316,7 @@ export function Toolbar(p: ToolbarProps) {
       {tb("direct", p.t.directTool, IconDirect)}
       {tb("hand", `${p.t.hand} (H)`, IconHand)}
       {tb("zoom", `${p.t.zoomTool} (Z)`, IconZoom)}
+      {tb("image", "Image transform (I)", IconImage)}
       {tb("pen", p.t.penTool, IconPen)}
       {tb("pencil", p.t.pencilTool, IconPencil)}
       {tb("rect", p.t.rectTool, IconRect)}

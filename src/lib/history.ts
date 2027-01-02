@@ -84,6 +84,15 @@ export class DocumentHistory<T> {
     return entry;
   }
 
+  /** Replace the completed side of an asynchronous transaction (for example,
+   * a crop edit whose worker trace finishes after the pointer release). */
+  updateAfter(itemId: string, entryId: string, state: HistoryState<T>) {
+    const update = (entries: HistoryEntry<T>[]) => entries.map((entry) =>
+      entry.id === entryId ? { ...entry, after: cloneState(state) } : entry);
+    this.past.set(itemId, update(this.past.get(itemId) ?? []));
+    this.future.set(itemId, update(this.future.get(itemId) ?? []));
+    this.current.set(itemId, cloneState(state));
+  }
   setCurrent(itemId: string, state: HistoryState<T>) { this.current.set(itemId, cloneState(state)); }
   getCurrent(itemId: string): HistoryState<T> | undefined {
     const state = this.current.get(itemId);

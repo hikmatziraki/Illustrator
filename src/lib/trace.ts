@@ -1,6 +1,7 @@
 import type { ColorLayer, TraceSettings } from "./types";
 import type { SourceImagePlacement } from "./doc";
 import { transformPathD } from "./path-edit";
+import { processingPlacementMatrix } from "./image-transform";
 
 export interface PlacementMode {
   mode: "fit" | "fill" | "original";
@@ -120,6 +121,37 @@ export function resizeForTrace(src: Uint8ClampedArray, w: number, h: number, max
   const nw = Math.max(1, Math.round(w * scale)), nh = Math.max(1, Math.round(h * scale));
   const pixels = scale < 0.75 ? resizeArea(src, w, h, nw, nh) : resizeBilinear(src, w, h, nw, nh);
   return { pixels, width: nw, height: nh, resized: true };
+}
+
+/** Crop a decoded raster in native-source coordinates before any tracing or
+ * resize. The input buffer is never mutated. Fractional native crops are
+ * rounded outward to include every intersected source pixel. */
+export function cropForTrace(
+  src: Uint8ClampedArray,
+  w: number,
+  h: number,
+  sourceWidth: number,
+  sourceHeight: number,
+  crop: { x: number; y: number; width: number; height: number },
+): ProcessedPixels {
+  if (![w, h, sourceWidth, sourceHeight, crop.x, crop.y, crop.width, crop.height]
+    .every((value) => Number.isFinite(value)) || w <= 0 || h <= 0 || sourceWidth <= 0 || sourceHeight <= 0
+    || crop.width <= 0 || crop.height <= 0 || crop.x < 0 || crop.y < 0
+    || crop.x + crop.width > sourceWidth + 1e-6 || crop.y + crop.height > sourceHeight + 1e-6) {
+    throw new Error("Invalid source image crop.");
+  }
+  const x0 = Math.max(0, Math.min(w - 1, Math.floor(crop.x * w / sourceWidth)));
+  const y0 = Math.max(0, Math.min(h - 1, Math.floor(crop.y * h / sourceHeight)));
+  const x1 = Math.max(x0 + 1, Math.min(w, Math.ceil((crop.x + crop.width) * w / sourceWidth)));
+  const y1 = Math.max(y0 + 1, Math.min(h, Math.ceil((crop.y + crop.height) * h / sourceHeight)));
+  const cw = x1 - x0, ch = y1 - y0;
+  if (cw === w && ch === h && x0 === 0 && y0 === 0) return { pixels: src, width: w, height: h, resized: false };
+  const out = new Uint8ClampedArray(cw * ch * 4);
+  for (let y = 0; y < ch; y++) {
+    const start = ((y + y0) * w + x0) * 4;
+    out.set(src.subarray(start, start + cw * 4), y * cw * 4);
+  }
+  return { pixels: out, width: cw, height: ch, resized: true };
 }
 
 function denoise(src: Uint8ClampedArray, w: number, h: number, amount: number): Uint8ClampedArray {
@@ -291,7 +323,7 @@ export function optimizeLayers(layers: ColorLayer[]): { layers: ColorLayer[]; re
  * the raster dimensions actually sent to VTracer. This distinction matters
  * when a large source was downsampled for the trace. */
 export function placeLayers(layers: ColorLayer[], placement: {
-  x: number; y: number; scale?: number; width?: number; height?: number;
+  x: number; y: number; scale?: number; width?: number; height?: number; rotation?: number;
 }, processing?: { width: number; height: number }): ColorLayer[] {
   const scaleX = placement.width !== undefined && processing?.width
     ? placement.width / processing.width : placement.scale ?? 1;
@@ -301,7 +333,13 @@ export function placeLayers(layers: ColorLayer[], placement: {
     || !Number.isFinite(scaleX) || !Number.isFinite(scaleY) || scaleX <= 0 || scaleY <= 0) {
     throw new Error("Invalid image placement.");
   }
-  if (placement.x === 0 && placement.y === 0 && scaleX === 1 && scaleY === 1) return layers;
-  const matrix = { a: scaleX, b: 0, c: 0, d: scaleY, e: placement.x, f: placement.y };
+  if (!placement.rotation && placement.x === 0 && placement.y === 0 && scaleX === 1 && scaleY === 1) return layers;
+  const matrix = processing
+    ? processingPlacementMatrix({
+      ...placement,
+      width: placement.width ?? processing.width * scaleX,
+      height: placement.height ?? processing.height * scaleY,
+    }, processing)
+    : { a: scaleX, b: 0, c: 0, d: scaleY, e: placement.x, f: placement.y };
   return layers.map((layer) => ({ ...layer, paths: layer.paths.map((d) => transformPathD(d, matrix)) }));
 }
